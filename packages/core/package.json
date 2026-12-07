@@ -231,7 +231,7 @@
     "@types/better-sqlite3": "9.6.0",
     "@types/node": "26.6.11",
     "better-sqlite3": "13.2.0",
-    "bullmq": "6.7.11",
+    "bullmq": "6.7.12",
     "cron-parser": "5.10.7",
     "hyparquet": "1.33.2",
     "hyparquet-compressors": "1.1.3",
