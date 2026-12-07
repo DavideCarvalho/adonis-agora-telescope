@@ -227,7 +227,7 @@
     "@opentelemetry/sdk-logs": "3.1.2",
     "@opentelemetry/sdk-metrics": "3.1.2",
     "@opentelemetry/sdk-trace": "3.1.2",
-    "@tanstack/intent": "0.5.6",
+    "@tanstack/intent": "0.5.7",
     "@types/better-sqlite3": "9.6.0",
     "@types/node": "26.6.11",
     "better-sqlite3": "13.2.0",
