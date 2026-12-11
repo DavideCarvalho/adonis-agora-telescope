@@ -234,7 +234,7 @@
     "bullmq": "6.7.13",
     "cron-parser": "5.10.7",
     "hyparquet": "1.33.2",
-    "hyparquet-compressors": "1.1.3",
+    "hyparquet-compressors": "1.1.4",
     "hyparquet-writer": "0.18.3",
     "ioredis": "6.1.1",
     "jose": "6.2.19",
