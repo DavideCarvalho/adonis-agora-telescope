@@ -440,8 +440,8 @@ importers:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
       simple-icons:
-        specifier: 16.39.0
-        version: 16.39.0
+        specifier: 16.40.0
+        version: 16.40.0
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5
@@ -4659,8 +4659,8 @@ packages:
     resolution: {integrity: sha512-bzyZ1e88w9O1iNJbKnOlvYTrWPDl46O1bG0D3XInv+9tkPrxrN8jUUTiFlDkkmKWgn1M6CfIA13SuGqOa9Korw==}
     engines: {node: '>=14'}
 
-  simple-icons@16.39.0:
-    resolution: {integrity: sha512-LHSABBcOUtTnBTclT0cNigYQkcYrJQONMD3E3FTIfkg3i2BOH7y8U8dYJapwxODMLgK5QRNlmKGzLZF1gLE6mQ==}
+  simple-icons@16.40.0:
+    resolution: {integrity: sha512-mR75mzXiX1woDbERaCYfDOn9/AuneWb0c4N+fLjqi5foLEz7HT4nYJfXZD1p8qwbFRVYvMAGHkc7ME4TnDCQyA==}
     engines: {node: '>=0.12.18'}
 
   sisteransi@2.0.0:
@@ -9298,7 +9298,7 @@ snapshots:
 
   signal-exit@4.1.0: {}
 
-  simple-icons@16.39.0: {}
+  simple-icons@16.40.0: {}
 
   sisteransi@2.0.0: {}
 
