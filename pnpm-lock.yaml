@@ -322,8 +322,8 @@ importers:
         specifier: 1.33.2
         version: 1.33.2
       hyparquet-compressors:
-        specifier: 1.1.4
-        version: 1.1.4
+        specifier: 1.1.5
+        version: 1.1.5
       hyparquet-writer:
         specifier: 0.18.6
         version: 0.18.6
@@ -3773,8 +3773,8 @@ packages:
     resolution: {integrity: sha512-eKCa6bwnJhvxj14kZk5NCPc6Hb6BdsU9DZcOnmQKSnO1VKrfV0zCvtttPZUsBvjmNDn8rpcJfpwSYnHBjc95MQ==}
     engines: {node: '>=18.18.0'}
 
-  hyparquet-compressors@1.1.4:
-    resolution: {integrity: sha512-o2MxfRQi7KUMOoaCk4vKsn45bki0Qnmt+qhQ5gwG6/2bOp86JttjulhQ7XFxu0qeMRdluqFGWjeuKDht0xuO9g==}
+  hyparquet-compressors@1.1.5:
+    resolution: {integrity: sha512-l34Dsd9rRxt99WBhZxPagGi54TQgURA2VrMqqOmEByPAlEE1PciAUUZ1QiaSAS/PNDBJ50rcOfrHXGrTaq7MKw==}
 
   hyparquet-writer@0.18.6:
     resolution: {integrity: sha512-Yjs73pkYze0npMkZEFj85mwm2F/AoAabGhU7PnUu8AbWwVOsKqniAfitcEE72PC7D7An1ajNIy+wzqIANvjRdw==}
@@ -8532,7 +8532,7 @@ snapshots:
 
   human-signals@8.0.1: {}
 
-  hyparquet-compressors@1.1.4:
+  hyparquet-compressors@1.1.5:
     dependencies:
       fzstd: 0.1.1
       hysnappy: 1.1.1
