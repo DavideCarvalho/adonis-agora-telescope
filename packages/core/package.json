@@ -237,7 +237,7 @@
     "hyparquet-compressors": "1.1.5",
     "hyparquet-writer": "0.18.9",
     "ioredis": "6.1.1",
-    "jose": "6.2.19",
+    "jose": "6.3.1",
     "knex": "3.3.0",
     "luxon": "3.7.2",
     "mysql2": "3.26.6",
