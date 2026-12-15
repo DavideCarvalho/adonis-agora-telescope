@@ -1,5 +1,11 @@
 # @adonis-agora/telescope
 
+## 1.1.3
+
+### Patch Changes
+
+- [#507](https://github.com/DavideCarvalho/adonis-agora-telescope/pull/507) [`0863c43`](https://github.com/DavideCarvalho/adonis-agora-telescope/commit/0863c4354d13845e9caa6a84023cc42809b8215c) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - chore(deps): refresh dependency versions within patch/minor ranges.
+
 ## 1.1.2
 
 ### Patch Changes
