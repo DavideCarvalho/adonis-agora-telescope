@@ -319,8 +319,8 @@ importers:
         specifier: 5.10.7
         version: 5.10.7
       hyparquet:
-        specifier: 1.33.2
-        version: 1.33.2
+        specifier: 1.35.1
+        version: 1.35.1
       hyparquet-compressors:
         specifier: 1.1.5
         version: 1.1.5
@@ -3794,9 +3794,6 @@ packages:
 
   hyparquet-writer@0.18.9:
     resolution: {integrity: sha512-h7iqkKjilAWEyTROtfJgIW6iyy7iGzNQZgyf4hisNsEua6ZFfPTlIi2EP2/l0++v128V2UzzMC5aHm66InFb5g==}
-
-  hyparquet@1.33.2:
-    resolution: {integrity: sha512-ShBSTCzDKG+ruyf2LpZ8DkNjYSmMA/VoBiFBQKi3lpQbste0NFGQfrAobgtnqLA+k+WU9dnXYM0wtIxmuid5Cg==}
 
   hyparquet@1.35.1:
     resolution: {integrity: sha512-dFXyV240qENWh0KIcfBoZLvVJlV5cHIn7s+YugA4s/qceJdS/MzOQenNrM74gaM+8MCCJZm2ZasbJpHDGT8/0A==}
@@ -8580,8 +8577,6 @@ snapshots:
   hyparquet-writer@0.18.9:
     dependencies:
       hyparquet: 1.35.1
-
-  hyparquet@1.33.2: {}
 
   hyparquet@1.35.1: {}
 
