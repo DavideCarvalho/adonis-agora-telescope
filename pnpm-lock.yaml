@@ -325,8 +325,8 @@ importers:
         specifier: 1.1.5
         version: 1.1.5
       hyparquet-writer:
-        specifier: 0.18.8
-        version: 0.18.8
+        specifier: 0.18.9
+        version: 0.18.9
       ioredis:
         specifier: 6.1.1
         version: 6.1.1(supports-color@10.2.2)
@@ -3776,14 +3776,14 @@ packages:
   hyparquet-compressors@1.1.5:
     resolution: {integrity: sha512-l34Dsd9rRxt99WBhZxPagGi54TQgURA2VrMqqOmEByPAlEE1PciAUUZ1QiaSAS/PNDBJ50rcOfrHXGrTaq7MKw==}
 
-  hyparquet-writer@0.18.8:
-    resolution: {integrity: sha512-oqJF8ytwzGKXdoV74XCWKXfgVbDgD4elMFdfTUscDZ9BiTHM/SpQwIso0N59dFZhtG7yoavSfy1nC6RMdQRmTQ==}
+  hyparquet-writer@0.18.9:
+    resolution: {integrity: sha512-h7iqkKjilAWEyTROtfJgIW6iyy7iGzNQZgyf4hisNsEua6ZFfPTlIi2EP2/l0++v128V2UzzMC5aHm66InFb5g==}
 
   hyparquet@1.33.2:
     resolution: {integrity: sha512-ShBSTCzDKG+ruyf2LpZ8DkNjYSmMA/VoBiFBQKi3lpQbste0NFGQfrAobgtnqLA+k+WU9dnXYM0wtIxmuid5Cg==}
 
-  hyparquet@1.35.0:
-    resolution: {integrity: sha512-q3OnNzTk/o4zMeMA4O0UE0+nTOwRBV+o82tV5e+/R75SSQH5+Ty4JsXktygoiC9xiUqd1FPY6qItNABb5oA0Lg==}
+  hyparquet@1.35.1:
+    resolution: {integrity: sha512-dFXyV240qENWh0KIcfBoZLvVJlV5cHIn7s+YugA4s/qceJdS/MzOQenNrM74gaM+8MCCJZm2ZasbJpHDGT8/0A==}
 
   hysnappy@1.1.1:
     resolution: {integrity: sha512-/V9XcN2NtRyWjR4LYMfvnvasVVF8jbT/ej0eofBQjZel91E3D813FQ3mQC6gDSMMTCq/FJh28XHeyqr3I/oBRw==}
@@ -8537,13 +8537,13 @@ snapshots:
       fzstd: 0.1.1
       hysnappy: 1.1.1
 
-  hyparquet-writer@0.18.8:
+  hyparquet-writer@0.18.9:
     dependencies:
-      hyparquet: 1.35.0
+      hyparquet: 1.35.1
 
   hyparquet@1.33.2: {}
 
-  hyparquet@1.35.0: {}
+  hyparquet@1.35.1: {}
 
   hysnappy@1.1.1: {}
 
