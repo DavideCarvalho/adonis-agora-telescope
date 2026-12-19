@@ -2,7 +2,12 @@ import { currentTraceId } from '../context_accessor.js';
 import { EntryType, type RecordInput } from '../entry.js';
 import { safeRecord } from '../watchers/record.js';
 import { CpuProfiler, type CpuProfilerResult } from './cpu-profiler.js';
-import type { ResolvedTelescopeCpuProfilingConfig } from './define_config.js';
+import {
+  defineConfig,
+  type ResolvedTelescopeCpuProfilingConfig,
+  resolveConfig,
+  type TelescopeCpuProfilingConfig,
+} from './define_config.js';
 import type { CpuProfileContent } from './types.js';
 
 /** The `type` of the entries this service records. */
@@ -36,6 +41,16 @@ interface ManualArm {
   label?: string;
 }
 
+/** Provider-supplied reload hooks for {@link ProfilerService.reload}. */
+export interface ProfilerServiceConfigHooks {
+  /** Re-resolve `config/telescope_cpu_profiling.ts` (or validate an explicit config). */
+  reload: (
+    nextConfig?: TelescopeCpuProfilingConfig,
+  ) => Promise<ResolvedTelescopeCpuProfilingConfig>;
+  /** The resolved config currently applied, when built by the provider. */
+  config?: () => ResolvedTelescopeCpuProfilingConfig | undefined;
+}
+
 export interface ProfilerServiceDeps {
   /** RNG for sampling — injectable for deterministic tests. */
   random?: () => number;
@@ -44,6 +59,8 @@ export interface ProfilerServiceDeps {
   /** Records the finished profile; injectable for tests. Defaults to `safeRecord`
    *  through the runtime store slot (mirrors every other watcher). */
   record?: (input: RecordInput<CpuProfileContent>) => void;
+  /** Provider hooks for live reload (`TelescopeCpuProfilingProvider`). */
+  configHooks?: ProfilerServiceConfigHooks;
 }
 
 export interface ProfilerStatus {
@@ -73,18 +90,56 @@ export class ProfilerService {
   private active = 0;
   private readonly manual: ManualArm[] = [];
   private readonly random: () => number;
-  private readonly profilerFactory: () => ProfilerLike;
+  private readonly customProfilerFactory: (() => ProfilerLike) | undefined;
+  private profilerFactory: () => ProfilerLike;
   private readonly recordFn: (input: RecordInput<CpuProfileContent>) => void;
+  private readonly configHooks: ProfilerServiceConfigHooks | undefined;
+  private current: ResolvedTelescopeCpuProfilingConfig;
 
-  constructor(
-    private readonly config: ResolvedTelescopeCpuProfilingConfig,
-    deps: ProfilerServiceDeps = {},
-  ) {
+  constructor(config: ResolvedTelescopeCpuProfilingConfig, deps: ProfilerServiceDeps = {}) {
+    this.current = config;
     this.random = deps.random ?? Math.random;
+    this.customProfilerFactory = deps.profilerFactory;
     this.profilerFactory =
       deps.profilerFactory ??
       (() => new CpuProfiler(undefined, { samplingIntervalMicros: config.samplingIntervalMicros }));
     this.recordFn = deps.record ?? ((input) => safeRecord(input, 'ProfilerService'));
+    this.configHooks = deps.configHooks;
+  }
+
+  /** The resolved config currently applied, when built by the provider. */
+  get config(): ResolvedTelescopeCpuProfilingConfig {
+    return this.current;
+  }
+
+  /** Apply new resolved options in place (called after a successful reload). `@internal` */
+  applyConfig(config: ResolvedTelescopeCpuProfilingConfig): void {
+    this.current = config;
+    if (this.customProfilerFactory === undefined) {
+      this.profilerFactory = () =>
+        new CpuProfiler(undefined, { samplingIntervalMicros: config.samplingIntervalMicros });
+    }
+    if (!config.enabled) this.manual.length = 0;
+  }
+
+  /**
+   * Live config reload. Without an argument re-resolves `config/telescope_cpu_profiling.ts`
+   * (including a `configProvider`); with an argument validates and applies that config. Validation
+   * happens before the swap; on failure this throws and the previous config keeps working. The
+   * service instance stays the same.
+   */
+  reload(nextConfig?: TelescopeCpuProfilingConfig): Promise<ResolvedTelescopeCpuProfilingConfig> {
+    if (this.configHooks !== undefined) return this.configHooks.reload(nextConfig);
+    if (nextConfig === undefined) {
+      return Promise.reject(
+        new Error(
+          '[@adonis-agora/telescope/cpu_profiling] reload() without a config needs the provider (config/telescope_cpu_profiling.ts)',
+        ),
+      );
+    }
+    const next = resolveConfig(defineConfig(nextConfig));
+    this.applyConfig(next);
+    return Promise.resolve(next);
   }
 
   /**
@@ -92,7 +147,7 @@ export class ProfilerService {
    * matching `label`). Returns the pending budget. No-op when disabled.
    */
   arm(arm: { count: number; label?: string }): { pendingManual: number } {
-    if (!this.config.enabled) return { pendingManual: 0 };
+    if (!this.current.enabled) return { pendingManual: 0 };
     const count = Math.max(1, Math.floor(arm.count));
     this.manual.push({ count, ...(arm.label ? { label: arm.label } : {}) });
     return { pendingManual: this.pendingManual() };
@@ -105,10 +160,10 @@ export class ProfilerService {
    * {@link begin} so a request rejected by the concurrency cap doesn't waste it.
    */
   shouldProfile(label: string | null): boolean {
-    if (!this.config.enabled) return false;
+    if (!this.current.enabled) return false;
     if (this.matchingArm(label) !== null) return true;
-    if (this.config.sampleRate <= 0) return false;
-    return this.random() < this.config.sampleRate;
+    if (this.current.sampleRate <= 0) return false;
+    return this.random() < this.current.sampleRate;
   }
 
   /**
@@ -118,15 +173,15 @@ export class ProfilerService {
    * MUST treat a null handle as "no profiling" and proceed untouched.
    */
   begin(label: string | null): ProfileHandle | null {
-    if (!this.config.enabled) return null;
+    if (!this.current.enabled) return null;
     const arm = this.matchingArm(label);
     const reason: 'manual' | 'sampled' = arm !== null ? 'manual' : 'sampled';
     if (reason === 'sampled') {
-      if (this.config.sampleRate <= 0 || this.random() >= this.config.sampleRate) return null;
+      if (this.current.sampleRate <= 0 || this.random() >= this.current.sampleRate) return null;
     }
     // Respect the concurrency cap BEFORE consuming the manual budget so a capped
     // request can be retried by a later arm.
-    if (this.active >= this.config.maxConcurrent) return null;
+    if (this.active >= this.current.maxConcurrent) return null;
     if (arm !== null) {
       arm.count -= 1;
       if (arm.count <= 0) this.manual.splice(this.manual.indexOf(arm), 1);
@@ -153,7 +208,7 @@ export class ProfilerService {
       await handle.started;
       const result = await handle.profiler.stop();
       if (result === null) return;
-      if (result.durationMs < this.config.minDurationMs) return;
+      if (result.durationMs < this.current.minDurationMs) return;
       const content: CpuProfileContent = {
         durationMs: result.durationMs,
         sampleCount: result.sampleCount,
@@ -179,10 +234,10 @@ export class ProfilerService {
 
   status(): ProfilerStatus {
     return {
-      enabled: this.config.enabled,
-      sampleRate: this.config.sampleRate,
+      enabled: this.current.enabled,
+      sampleRate: this.current.sampleRate,
       active: this.active,
-      maxConcurrent: this.config.maxConcurrent,
+      maxConcurrent: this.current.maxConcurrent,
       pendingManual: this.pendingManual(),
     };
   }

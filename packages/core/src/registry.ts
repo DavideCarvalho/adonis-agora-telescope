@@ -180,9 +180,46 @@ export function setTelescopeRuntime(
   runtime.requestEnrichment = requestEnrichment;
 }
 
+/**
+ * Watcher names contributed by each source (the core provider's `watchers`, the per-technology
+ * watchers provider). Keeping them per source lets a live config reload replace one provider's
+ * contribution without dropping the other's.
+ */
+const enabledWatcherSources = new Map<string, Set<string>>();
+
+function syncEnabledWatchers(): void {
+  runtime.enabledWatchers.clear();
+  for (const names of enabledWatcherSources.values()) {
+    for (const name of names) runtime.enabledWatchers.add(name);
+  }
+}
+
 /** Add watcher names to the set the console reads to distinguish "quiet" from "off". */
-export function registerEnabledWatchers(names: Iterable<string>): void {
-  for (const name of names) runtime.enabledWatchers.add(name);
+export function registerEnabledWatchers(names: Iterable<string>, source = 'default'): void {
+  let set = enabledWatcherSources.get(source);
+  if (set === undefined) {
+    set = new Set<string>();
+    enabledWatcherSources.set(source, set);
+  }
+  for (const name of names) {
+    set.add(name);
+    runtime.enabledWatchers.add(name);
+  }
+}
+
+/**
+ * Replace one source's watcher names (used on live reload so disabled watchers stop being
+ * reported as running). Other sources keep theirs.
+ */
+export function replaceEnabledWatchers(source: string, names: Iterable<string>): void {
+  enabledWatcherSources.set(source, new Set(names));
+  syncEnabledWatchers();
+}
+
+/** Remove a source's watcher contribution (provider shutdown / disabled). */
+export function clearEnabledWatchers(source: string): void {
+  enabledWatcherSources.delete(source);
+  syncEnabledWatchers();
 }
 
 /** The watcher names currently running. */
@@ -299,6 +336,7 @@ export function resetTelescopeRuntime(): void {
   runtime.registry = null;
   runtime.selfPath = null;
   runtime.enabledWatchers.clear();
+  enabledWatcherSources.clear();
   runtime.tenantWatchers.clear();
   runtime.entryEvents = null;
   runtime.paused = false;

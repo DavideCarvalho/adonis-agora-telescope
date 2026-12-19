@@ -6,7 +6,11 @@ import type { Alerter } from './alerter.js';
 const POLL_SCAN_CAP = 1_000;
 
 export interface ExceptionPollerDeps {
-  store: TelescopeStore;
+  /**
+   * The store to poll, or a getter read per poll so a live core store reload is followed without
+   * restarting the poller (a getter returning null skips that poll).
+   */
+  store: TelescopeStore | (() => TelescopeStore | null);
   alerter: Alerter;
   /** Poll cadence in ms. */
   intervalMs: number;
@@ -76,11 +80,13 @@ export class ExceptionPoller {
    * BOTH types, so neither starves the other.
    */
   async pollOnce(): Promise<void> {
+    const store = typeof this.deps.store === 'function' ? this.deps.store() : this.deps.store;
+    if (store === null) return;
     let batches: Entry[][];
     try {
       batches = await Promise.all(
         EXCEPTION_ENTRY_TYPES.map((type) =>
-          this.deps.store.list({ type, after: this.since, size: POLL_SCAN_CAP }),
+          store.list({ type, after: this.since, size: POLL_SCAN_CAP }),
         ),
       );
     } catch (error: unknown) {

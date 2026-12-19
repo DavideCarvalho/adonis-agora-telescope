@@ -11,6 +11,7 @@ import {
   type UiHttpContext,
   viewerStore,
 } from '@adonis-agora/telescope/ui';
+import { configProvider } from '@adonisjs/core';
 import type { HttpContext } from '@adonisjs/core/http';
 import type { ApplicationService } from '@adonisjs/core/types';
 import { type SearchableStore, telescopeConsoleSearch } from '../src/server/console_search.js';
@@ -71,16 +72,26 @@ export default class TelescopeUiDashboardProvider {
   private spaDirUrl = new URL('../spa/', import.meta.url);
 
   async boot() {
+    const uiSource = this.app.config.get<TelescopeUiConfig | undefined>('telescope_ui', undefined);
+    const resolvedUiValue = await configProvider.resolve<TelescopeUiConfig | null>(
+      this.app,
+      uiSource,
+    );
+    const resolvedUi = (resolvedUiValue === null ? uiSource : resolvedUiValue) as
+      | TelescopeUiConfig
+      | undefined;
     const uiConfig = resolveUiConfig(
-      this.app.config.get<TelescopeUiConfig | undefined>('telescope_ui', undefined),
+      resolvedUi && typeof resolvedUi === 'object' ? resolvedUi : undefined,
       { inProduction: this.app.inProduction === true },
     );
     // If the core UI (JSON API) is off, there is no backend for the SPA to talk to — serve nothing.
     if (!uiConfig.enabled) return;
 
-    const dashboardConfig = resolveDashboardConfig(
-      this.app.config.get<TelescopeDashboardConfig>('telescope_ui.dashboard', {}),
-    );
+    const dashboardRaw =
+      resolvedUi && typeof resolvedUi === 'object' && resolvedUi.dashboard !== undefined
+        ? resolvedUi.dashboard
+        : this.app.config.get<TelescopeDashboardConfig>('telescope_ui.dashboard', {});
+    const dashboardConfig = resolveDashboardConfig(dashboardRaw);
     if (!dashboardConfig.enabled) return;
 
     const path = dashboardConfig.path ?? uiConfig.path;
@@ -178,7 +189,13 @@ export default class TelescopeUiDashboardProvider {
             // Only what this viewer may read: its organizations and apps.
             const decision = await runGuard(ctx as UiHttpContext, guard);
             if (!decision.allowed) return null;
-            const tenancy = resolveCoreConfig(this.app.config.get('telescope', {})).tenancy;
+            const coreSource = this.app.config.get('telescope', {});
+            const resolvedCore = await configProvider.resolve(this.app, coreSource);
+            const coreRaw = (resolvedCore === null ? coreSource : (resolvedCore ?? {})) as Record<
+              string,
+              unknown
+            >;
+            const tenancy = resolveCoreConfig(coreRaw).tenancy;
             return viewerStore(store, decision, tenancy) as unknown as SearchableStore;
           }, mount),
         },

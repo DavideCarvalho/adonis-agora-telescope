@@ -1,6 +1,10 @@
 import type { ResolvedTelescopeAiConfig } from './define_config.js';
 import { DiagnosisCache, type DiagnosisStore } from './diagnosis_cache.js';
-import { type AnthropicMessagesClient, TelescopeAiDiagnoser } from './telescope_ai_diagnoser.js';
+import {
+  type AnthropicMessagesClient,
+  TelescopeAiDiagnoser,
+  type TelescopeAiDiagnoserOptions,
+} from './telescope_ai_diagnoser.js';
 
 /**
  * Build a {@link TelescopeAiDiagnoser} from a resolved config. Uses the
@@ -12,10 +16,10 @@ import { type AnthropicMessagesClient, TelescopeAiDiagnoser } from './telescope_
  * cross-process diagnosis sharing; otherwise an in-memory cache honouring
  * `config.cacheTtlMs` is used.
  */
-export function createDiagnoser(
+export function resolveDiagnoserOptions(
   config: ResolvedTelescopeAiConfig,
   options: { cache?: DiagnosisStore; logger?: (message: string) => void } = {},
-): TelescopeAiDiagnoser | null {
+): TelescopeAiDiagnoserOptions | null {
   if (!config.enabled) return null;
 
   // Prefer the host-supplied provider; else build the SDK client from the key.
@@ -27,16 +31,24 @@ export function createDiagnoser(
 
   const cache =
     options.cache ??
-    (config.cacheTtlMs !== null ? new DiagnosisCache({ ttlMs: config.cacheTtlMs }) : undefined);
+    new DiagnosisCache(config.cacheTtlMs !== null ? { ttlMs: config.cacheTtlMs } : {});
 
-  return new TelescopeAiDiagnoser({
+  return {
     client,
     model: config.model,
     maxTokens: config.maxTokens,
     enabled: true,
-    ...(cache !== undefined ? { cache } : {}),
+    cache,
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
-  });
+  };
+}
+
+export function createDiagnoser(
+  config: ResolvedTelescopeAiConfig,
+  options: { cache?: DiagnosisStore; logger?: (message: string) => void } = {},
+): TelescopeAiDiagnoser | null {
+  const resolved = resolveDiagnoserOptions(config, options);
+  return resolved === null ? null : new TelescopeAiDiagnoser(resolved);
 }
 
 /**

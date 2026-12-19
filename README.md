@@ -169,6 +169,87 @@ stub) and run `node ace migration:run`. Every store implements the same
 `TelescopeStore` contract (`record` / `get` / `list` / `count` / `prune` / `clear`);
 a custom backend implements the same contract and is passed as a `store` instance.
 
+## Live config reload (no redeploy)
+
+Each telescope config file can stay a plain config object, or export a `configProvider` from
+`@adonisjs/core` so its values are resolved from another source (a config server,
+`@adonis-agora/config`) at boot and again on every reload:
+
+```ts
+// config/telescope.ts
+import { configProvider } from '@adonisjs/core'
+import config from '@adonis-agora/config/services/main'
+import { defineConfig, storage } from '@adonis-agora/telescope'
+
+export default configProvider.create(async () =>
+  defineConfig({
+    store: 'lucid',
+    stores: { lucid: storage.lucid({ connection: 'telescope' }) },
+    watchers: config.telescope.watchers,
+    prune: config.telescope.prune,
+    redact: config.telescope.redact,
+  })
+)
+```
+
+The same works for `config/telescope_watchers.ts`, `config/telescope_alerts.ts`,
+`config/telescope_ai.ts` and `config/telescope_cpu_profiling.ts`.
+
+### Reload entry points
+
+Each main singleton exposes `reload(nextConfig?)`. Without arguments it re-resolves the stored
+config source through `configProvider.resolve` and re-runs the library's `defineConfig` / checks;
+with a config argument it validates and applies that config directly. Validation and the next
+config-dependent pieces are built **before** anything is swapped, then swapped atomically on the
+**same singleton instance**: an invalid/failing reload throws and the previous config keeps
+working. Overlapping reloads are serialized.
+
+| Config file | Singleton (`app.container.make(...)` unless noted) | Reload covers | Refused / matters |
+|---|---|---|---|
+| `config/telescope.ts` | `TelescopeService` (core provider also has `reload()`) | store pipeline (store selection/options, redaction, sampling, OTel emission, live SSE bus, tenant tags), request/diagnostics/logs watchers and their tuning, request capture/enrichment/ignore paths, recordHeartbeat, prune, overload, propagation; extension registry is rebuilt over a changed store; the `TelescopeService` store/pulse view updates in place | Boot-only, refused with a clear error: toggling `enabled`, changing `topology` (mode, tenant/transport, ingest route/limits) or a tenant local store, and `clientErrors`, `checks`, `health`, `fleet`, `discovery`, `consoleCommands`, `prometheus`, `extensions` changes. Unaffected pieces are reused (store only when its config changed; SSE bus kept while streaming stays on). |
+| `config/telescope_watchers.ts` | `TelescopeWatchersService` from `@adonis-agora/telescope/watchers` (alias `telescope.watchers`) | watchers enablement/tuning (`query`, `mail`, `cache`, `http-client`, `logs`, `queue`, `events`, `redis`, `profiling`, `schedule`, `queue-manager`); only watchers whose enablement/tuning changed are restarted, unaffected subscriptions stay; schedule registrations survive a restart of the schedule watcher | The `logs` watcher still belongs to only one of core/watchers config (whichever taps the logger first). |
+| `config/telescope_alerts.ts` | `TelescopeAlertsService` from `@adonis-agora/telescope/alerts` (alias `telescope.alerts`) | `enabled`, channels, rules, timing, cooldown, instanceId, dashboardUrl, geoLookup, checkStates, heartbeats and status pages; only changed components restart; poller/metric service follow the current runtime store | In-memory exception family dedupe/cooldown/metric firing state resets when the alert engine restarts. |
+| `config/telescope_ai.ts` | `DiagnosisCoordinator` from `@adonis-agora/telescope/ai` (the injected `TelescopeAiDiagnoser` stays the same instance) | enabled, apiKey/client, model, maxTokens, cacheTtlMs, timeoutMs | The diagnosis cache is recreated on reload. |
+| `config/telescope_cpu_profiling.ts` | `ProfilerService` from `@adonis-agora/telescope/cpu_profiling` | enabled, sampleRate, maxConcurrent, minDurationMs, samplingIntervalMicros | Pending manual arms are cleared when disabled. |
+| `config/telescope_ui.ts` | — | Resolved through `configProvider` at boot only | Dashboard/JSON routes, prefix, authorize, replay/profile/queue gates, federation and the SPA mount are boot-wired; restart to apply UI config changes. The UI provider snapshots core settings at boot. |
+
+Wire reloads to the config server's change events in a provider:
+
+```ts
+import { TelescopeService } from '@adonis-agora/telescope'
+import { TelescopeAlertsService } from '@adonis-agora/telescope/alerts'
+import { TelescopeWatchersService } from '@adonis-agora/telescope/watchers'
+import config from '@adonis-agora/config/services/main'
+
+const telescope = await app.container.make(TelescopeService)
+const watchers = await app.container.make(TelescopeWatchersService)
+const alerts = await app.container.make(TelescopeAlertsService)
+
+config.onChange('telescope.*', () => {
+  void telescope.reload().catch((error) => {
+    logger.warn({ err: error }, 'invalid telescope config; keeping the previous one')
+  })
+})
+config.onChange('telescope_watchers.*', () => {
+  void watchers.reload().catch((error) => {
+    logger.warn({ err: error }, 'invalid telescope watchers config; keeping the previous one')
+  })
+})
+config.onChange('telescope_alerts.*', () => {
+  void alerts.reload().catch((error) => {
+    logger.warn({ err: error }, 'invalid telescope alerts config; keeping the previous one')
+  })
+})
+```
+
+Caveats: functions bound at boot (e.g. `verifyTenant`, `clientErrors.authorize`, custom store
+providers passed by reference, alert channel `send` closures) are fixed at boot unless the section
+they live in is reloadable above; the core doctor schema check and `fleet.store: 'auto'` table are
+resolved from the boot store; an active SSE connection stays subscribed to the same bus while
+streaming remains enabled, and enabling streaming on reload when it was off at boot does not mount
+the UI stream route (UI routes are boot-only). Plain `defineConfig({...})` config files keep working
+unchanged.
+
 ## Roadmap
 
 The NestJS original is 18 packages. This port ships the headless core (request / exception /

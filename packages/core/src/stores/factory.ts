@@ -1,5 +1,6 @@
 import type { ApplicationService } from '@adonisjs/core/types';
 import { durationToMs } from '../alerts/parse_duration.js';
+import { configKey } from '../config_compare.js';
 import { describeStackUse, STACK_DESCRIPTOR, type StackUse } from '../fleet/stack.js';
 import type { TelescopeStore } from '../store.js';
 import type { LucidClientLike, LucidStoreOptions } from './lucid.js';
@@ -110,24 +111,67 @@ export interface TieredStoreConfig {
  * costs nothing; the peer dependency is only imported when the provider builds the selected
  * store at boot.
  */
+/**
+ * Structural descriptor attached to the built-in store providers, so live config reload can tell
+ * a rebuilt `storage.lucid({ connection: 'pg' })` from a genuinely changed store config without
+ * comparing closure identities.
+ */
+const STORE_DESCRIPTOR = Symbol.for('@adonis-agora/telescope:store-descriptor');
+
+function withStoreDescriptor<T extends object>(target: T, descriptor: unknown): T {
+  try {
+    Object.defineProperty(target, STORE_DESCRIPTOR, {
+      value: configKey(descriptor, 'identity'),
+      enumerable: false,
+      configurable: true,
+    });
+  } catch {
+    // Frozen object: no descriptor; identity comparison is the fallback.
+  }
+  return target;
+}
+
+/** The structural key of a built-in store provider, or `null` for a custom factory. */
+export function storeProviderDescriptor(provider: unknown): string | null {
+  if (typeof provider !== 'function') return null;
+  const key = (provider as { [STORE_DESCRIPTOR]?: unknown })[STORE_DESCRIPTOR];
+  return typeof key === 'string' ? key : null;
+}
+
+/** Whether two store providers describe the same store config (descriptor or identity). */
+export function sameStoreProvider(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'function' || typeof b !== 'function') return false;
+  const left = storeProviderDescriptor(a);
+  const right = storeProviderDescriptor(b);
+  return left !== null && right !== null && left === right;
+}
+
+function providerDescriptorOf(value: unknown): unknown {
+  if (typeof value !== 'function') return value;
+  return storeProviderDescriptor(value) ?? value;
+}
+
 export const storage = {
   /** The built-in, dependency-free bounded ring buffer (great for dev/tests). */
   memory(config: MemoryStoreConfig = {}): StoreProvider {
-    return async () => {
+    const provider: StoreProvider = async () => {
       const { InMemoryTelescopeStore } = await import('./memory.js');
       return new InMemoryTelescopeStore(
         config.maxEntries !== undefined ? { maxEntries: config.maxEntries } : {},
       );
     };
+    return withStoreDescriptor(provider, { kind: 'memory', config });
   },
 
   /** A persistent, SQL-backed store on `@adonisjs/lucid` (sqlite / Postgres / MySQL). */
   lucid(config: LucidStoreConfig = {}): StoreProvider {
-    return describeStackUse(lucidProvider(config), {
+    const provider = describeStackUse(lucidProvider(config), {
       tech: 'lucid',
       ...(config.connection !== undefined ? { connection: config.connection } : {}),
       purpose: 'entries',
     });
+    return withStoreDescriptor(provider, { kind: 'lucid', config });
   },
 
   /**
@@ -139,14 +183,20 @@ export const storage = {
   parquet(config: ParquetStoreConfig): ColdStoreProvider {
     const location = config.location as { s3?: { bucket?: unknown } };
     const provider = parquetProvider(config);
-    return typeof location.s3?.bucket === 'string'
-      ? describeStackUse(provider, { tech: 's3', label: location.s3.bucket, purpose: 'cold tier' })
-      : provider;
+    const described =
+      typeof location.s3?.bucket === 'string'
+        ? describeStackUse(provider, {
+            tech: 's3',
+            label: location.s3.bucket,
+            purpose: 'cold tier',
+          })
+        : provider;
+    return withStoreDescriptor(described, { kind: 'parquet', config });
   },
 
   /**
-   * Hot + cold: entries are recorded into `hot` and moved to `cold` (Parquet) by the
-   * pruner once older than `hotFor`; reads span both. Needs a `prune` block — its
+   * Hot + cold: entries are recorded into `hot` and moved to `cold` (Parquet) by
+   * the pruner once older than `hotFor`; reads span both. Needs a `prune` block — its
    * `after` is the cold tier's retention.
    *
    * ```ts
@@ -165,7 +215,13 @@ export const storage = {
       (part) => (part as { [STACK_DESCRIPTOR]?: StackUse[] })?.[STACK_DESCRIPTOR] ?? [],
     );
     const provider = tieredProvider(config);
-    return uses.length > 0 ? describeStackUse(provider, uses) : provider;
+    const described = uses.length > 0 ? describeStackUse(provider, uses) : provider;
+    return withStoreDescriptor(described, {
+      kind: 'tiered',
+      ...config,
+      hot: providerDescriptorOf(config.hot),
+      cold: providerDescriptorOf(config.cold),
+    });
   },
 };
 

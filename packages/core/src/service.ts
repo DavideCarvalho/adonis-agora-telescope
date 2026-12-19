@@ -1,3 +1,4 @@
+import type { ResolvedTelescopeConfig, TelescopeConfig } from './define_config.js';
 import type { Entry } from './entry.js';
 import {
   type PulseQuery,
@@ -14,6 +15,17 @@ export interface CountBucket {
 }
 
 /**
+ * Provider-supplied reload hooks for {@link TelescopeService.reload}. A hand-built service has
+ * none: live reload needs the provider that owns the watchers, pruner and runtime slot.
+ */
+export interface TelescopeServiceConfigHooks {
+  /** Re-resolve `config/telescope.ts` (or validate `nextConfig`) and apply it atomically. */
+  reload: (nextConfig?: TelescopeConfig) => Promise<ResolvedTelescopeConfig>;
+  /** The resolved config currently applied, when built by the provider. */
+  config?: () => ResolvedTelescopeConfig | undefined;
+}
+
+/**
  * The headless query API over recorded entries — what a future dashboard, an
  * `inspector` endpoint, or your own controller reads. Thin facade over a
  * {@link TelescopeStore} with a couple of convenience aggregates the recorded
@@ -22,16 +34,60 @@ export interface CountBucket {
 export class TelescopeService {
   /** Lazily-built pulse aggregator over the store (created on first `getHealth`). */
   private pulseService: PulseService | null = null;
+  private store: TelescopeStore;
+  private pulseOptions: PulseServiceOptions;
+  private readonly configHooks: TelescopeServiceConfigHooks | undefined;
 
   constructor(
-    private readonly store: TelescopeStore,
+    store: TelescopeStore,
     /** Defaults for the {@link getHealth} pulse rollup (window, cards, top-N). */
-    private readonly pulseOptions: PulseServiceOptions = {},
-  ) {}
+    pulseOptions: PulseServiceOptions = {},
+    options: { configHooks?: TelescopeServiceConfigHooks } = {},
+  ) {
+    this.store = store;
+    this.pulseOptions = pulseOptions;
+    this.configHooks = options.configHooks;
+  }
 
   /** The underlying store, for advanced callers (and the provider's shutdown). */
   get telescopeStore(): TelescopeStore {
     return this.store;
+  }
+
+  /** The resolved config currently applied by the provider, when this service is provider-bound. */
+  get config(): ResolvedTelescopeConfig | undefined {
+    return this.configHooks?.config?.();
+  }
+
+  /**
+   * Live config reload without a redeploy. With no argument, re-resolves the stored
+   * `config/telescope.ts` source (a plain config object or a `configProvider` from
+   * `@adonisjs/core`) and applies it. Pass a config to validate and apply it directly.
+   *
+   * Validation and every build happen before the swap; if anything throws, the previous config
+   * keeps serving. This singleton stays the same and its store/pulse view is updated in place, so
+   * application code holding it sees the new entries. See `TelescopeProvider.reload` for the full
+   * scope and the boot-only fields refused with a clear error.
+   */
+  reload(nextConfig?: TelescopeConfig): Promise<ResolvedTelescopeConfig> {
+    if (this.configHooks === undefined) {
+      throw new Error(
+        '[@adonis-agora/telescope] reload() is only available on the TelescopeService bound by TelescopeProvider (config/telescope.ts). Register the telescope provider, or call reload() on that service.',
+      );
+    }
+    return this.configHooks.reload(nextConfig);
+  }
+
+  /**
+   * Swap the store and pulse defaults in place (called by the provider after a successful reload).
+   * Resets the lazily-built pulse aggregator so it reads the new store/settings.
+   *
+   * @internal
+   */
+  applyStore(store: TelescopeStore, pulseOptions: PulseServiceOptions = {}): void {
+    this.store = store;
+    this.pulseOptions = pulseOptions;
+    this.pulseService = null;
   }
 
   /**
