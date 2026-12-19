@@ -1,3 +1,4 @@
+import { configProvider } from '@adonisjs/core';
 import type { ApplicationService } from '@adonisjs/core/types';
 import { AgentMetricsRegistry } from '../src/ai_metrics/agent_metrics.js';
 import type { OtelMetricsExporter } from '../src/ai_metrics/otel_metrics_exporter.js';
@@ -7,8 +8,10 @@ import {
   ClientErrorIngestor,
   storeRecorder,
 } from '../src/client_errors/index.js';
+import { configKey, sameConfigValue } from '../src/config_compare.js';
 import { setOtelTraceIdReader } from '../src/context_accessor.js';
 import {
+  defineConfig,
   type ResolvedTelescopeConfig,
   resolveConfig,
   type TelescopeConfig,
@@ -55,14 +58,16 @@ import { FleetRegistry, InstanceReporter } from '../src/fleet/registry.js';
 import { observeShutdownSignals } from '../src/fleet/signals.js';
 import { describeStack, type StackEntry } from '../src/fleet/stack.js';
 import { type FleetStore, LucidFleetStore, MemoryFleetStore } from '../src/fleet/store.js';
+import type { PulseServiceOptions } from '../src/metrics/pulse.js';
 import { isGlobalOtelRegistered } from '../src/otel/detect.js';
 import { OverloadGuard, type PauseController } from '../src/overload_guard.js';
 import { TelescopePruner } from '../src/pruner.js';
 import { RedactingTelescopeStore } from '../src/redaction/redacting_store.js';
 import {
+  clearEnabledWatchers,
   getEnabledWatchers,
   getTelescopeRuntime,
-  registerEnabledWatchers,
+  replaceEnabledWatchers,
   resetTelescopeRuntime,
   setTelescopeAiMetrics,
   setTelescopeEntryEvents,
@@ -77,6 +82,7 @@ import { SamplingTelescopeStore } from '../src/sampling/sampling_store.js';
 import { setTelescopeWorkWrapper } from '../src/self_scope.js';
 import { TelescopeService } from '../src/service.js';
 import type { TelescopeStore } from '../src/store.js';
+import { sameStoreProvider } from '../src/stores/factory.js';
 import { InMemoryTelescopeStore } from '../src/stores/memory.js';
 import { EntryEvents } from '../src/stream/entry_events.js';
 import { StreamingTelescopeStore } from '../src/stream/streaming_store.js';
@@ -90,6 +96,37 @@ import type { ControlPlaneChannel, TransportContext } from '../src/topology/tran
 import { installPropagation } from '../src/tracing/index.js';
 import { setOtelSpanReader } from '../src/tracing/scope.js';
 import { type LoggerLike, LogsWatcher } from '../src/watchers/logs_watcher.js';
+
+/** The store/resource pieces built for a resolved config before the live provider swaps them in. */
+interface PreparedStoreState {
+  localStore: TelescopeStore | null;
+  remote: RemoteTelescopeStore | null;
+  store: TelescopeStore;
+  entryEvents: EntryEvents | null;
+  localChanged: boolean;
+  remoteChanged: boolean;
+  storeChanged: boolean;
+}
+
+/** Everything a live core reload builds before swapping into the provider. */
+interface PreparedCoreReload {
+  raw: TelescopeConfig;
+  config: ResolvedTelescopeConfig;
+  store: PreparedStoreState;
+  diagnosticsWatcher: DiagnosticsWatcher | null;
+  diagnosticsChanged: boolean;
+  logsWatcher: LogsWatcher | null;
+  logsLogger: LoggerLike | null;
+  logsChanged: boolean;
+  pruner: TelescopePruner | null;
+  prunerChanged: boolean;
+  overloadGuard: OverloadGuard | null;
+  overloadChanged: boolean;
+  extensionRegistry: ExtensionRegistry | null;
+  extensionRegistryChanged: boolean;
+  stopPropagation: (() => void) | null;
+  propagationChanged: boolean;
+}
 
 /** The slice of ace's kernel the fleet uses (`@adonisjs/ace`, bound as `ace` by `node ace`). */
 interface AceKernelLike {
@@ -122,11 +159,23 @@ export default class TelescopeProvider {
   private store: TelescopeStore | null = null;
   /** The store as built, before any decorator (the fleet puts its table next to a Lucid one). */
   private localStore: TelescopeStore | null = null;
+  /** The provider-bound query service singleton, updated in place on reload. */
+  private service: TelescopeService | null = null;
+  /** The raw `config/telescope.ts` export as loaded (a plain object or a configProvider). */
+  private rawConfig: unknown;
+  private rawConfigCaptured = false;
+  /** The resolved config currently applied (undefined before boot / after shutdown). */
+  private activeConfig: ResolvedTelescopeConfig | undefined;
+  /** Booted extension registry, kept so a store reload can rebuild it over the new store. */
+  private extensionRegistry: ExtensionRegistry | null = null;
+  /** Serializes overlapping reloads so an older one cannot replace a newer one. */
+  private reloadQueue: Promise<void> = Promise.resolve();
   private remote: RemoteTelescopeStore | null = null;
   /** A control plane's broker consumer (`transport` other than HTTP). */
   private consumer: ControlPlaneChannel | null = null;
   private diagnosticsWatcher: DiagnosticsWatcher | null = null;
   private logsWatcher: LogsWatcher | null = null;
+  private logsLogger: LoggerLike | null = null;
   private entryEvents: EntryEvents | null = null;
   private pruner: TelescopePruner | null = null;
   private overloadGuard: OverloadGuard | null = null;
@@ -156,8 +205,15 @@ export default class TelescopeProvider {
     // dep). Bind the service to resolve against the active store; `boot()` runs before
     // any request, so the store is always set by the time a controller resolves it.
     this.app.container.singleton(TelescopeService, () => {
+      if (this.service !== null) return this.service;
       const store = this.store ?? new InMemoryTelescopeStore();
-      return new TelescopeService(store);
+      this.service = new TelescopeService(store, this.pulseOptionsFor(this.activeConfig), {
+        configHooks: {
+          reload: (nextConfig) => this.reload(nextConfig),
+          config: () => this.activeConfig,
+        },
+      });
+      return this.service;
     });
   }
 
@@ -165,24 +221,17 @@ export default class TelescopeProvider {
     // `node ace agora:doctor` reads these after boot. Registered here rather than in `register()`,
     // which AdonisJS does not await; before the `enabled` check so a disabled telescope is checked too.
     await registerDoctorChecks(this.app.container, telescopeDoctorChecks).catch(() => {});
-    const raw = this.app.config.get<TelescopeConfig>('telescope', {});
-    // `topology: 'tenant'` without url/token/partition: @adonis-agora/authkit-client supplies them.
-    await fillTenantFromAuthkit(this.app.container, raw);
-    const config = await this.resolveOrSkip(raw);
+    const config = await this.resolveBootConfig();
     if (config === null) return;
-    const local = await this.buildStore(config);
+    this.activeConfig = config;
+    const state = await this.buildStoreState(config);
+    const local = state.localStore;
+    const store = state.store;
     this.localStore = local;
-    await this.registerSchemaCheck(local);
-    const built = this.applyTopology(local, config);
-    const sampled = this.applySampling(this.applyRedaction(built, config), config);
-    // Outermost: the tenant tags are on the entry before redaction, sampling, OTel and the stream
-    // see it. Only when @adonis-agora/context publishes tenancy and telescope did not opt out.
-    const wrapped = this.applyStreaming(await this.applyOtel(sampled, config), config);
-    const store =
-      config.tenancy.enabled !== false && tenancySlot() !== undefined
-        ? new TenantTaggingStore(wrapped, config.tenancy)
-        : wrapped;
+    this.remote = state.remote;
     this.store = store;
+    this.entryEvents = state.entryEvents;
+    await this.registerSchemaCheck(local);
 
     if (!config.enabled) {
       resetTelescopeRuntime();
@@ -216,7 +265,7 @@ export default class TelescopeProvider {
     // Tee the app logger into telescope. `LoggerLike` is a structural slice of the
     // AdonisJS logger (level methods), so the container's logger fits without a
     // hard import — keeps this provider decoupled from a specific logger version.
-    registerEnabledWatchers(config.watchers);
+    replaceEnabledWatchers('core', config.watchers);
 
     if (config.watchers.has('logs')) {
       // AWAITED. `container.make()` returns a Promise, and the cast below used to hide
@@ -230,11 +279,13 @@ export default class TelescopeProvider {
       });
       watcher.start(logger);
       this.logsWatcher = watcher;
+      this.logsLogger = logger;
     }
 
     // Build the extension registry from `config.extensions` and publish it so the UI can serve each
     // extension's dashboards + data providers. A collision (duplicate id/name) throws here, at boot.
-    setTelescopeExtensionRegistry(await this.buildExtensionRegistry(config, store));
+    this.extensionRegistry = await this.buildExtensionRegistry(config, store);
+    setTelescopeExtensionRegistry(this.extensionRegistry);
 
     // Protective infrastructure. The pruner runs only when a `prune` block was
     // supplied; the overload guard is on by default (unref'd 1s sampler) and pauses
@@ -281,6 +332,354 @@ export default class TelescopeProvider {
     }
   }
 
+  /**
+   * Live config reload without a redeploy. Without arguments it re-resolves the stored
+   * `config/telescope.ts` source — including a `configProvider` from `@adonisjs/core` — and applies
+   * it atomically; pass a config to validate and apply that directly.
+   *
+   * Config-dependent pieces are built before anything is swapped: the store pipeline (store
+   * driver/options, topology, redaction, sampling, OTel emission, live SSE bus, tenant tags) and
+   * the watchers it feeds (`request`, `diagnostics`, `logs`), pruner, overload guard, propagation,
+   * extension registry and the `TelescopeService` singleton's store/pulse view. Unaffected pieces
+   * are reused (the store is only rebuilt when its selection/config changed; the SSE bus is kept
+   * while streaming stays on; an unchanged watcher/timer keeps running). If resolving, validating
+   * or building fails, this throws and the previous config keeps serving; overlapping reloads are
+   * serialized. The service and runtime singleton stay the same; operations already in flight keep
+   * the objects they started with.
+   *
+   * Boot-only wiring is refused with a clear error (and the previous config kept): toggling
+   * `enabled`, changing `topology` (mode, tenant/transport, ingest route/limits) or the tenant local
+   * store, and changing sections tied to routes/provider registrations at boot — `clientErrors`,
+   * `checks`, `health`, `fleet`, `discovery`, `consoleCommands`, `prometheus` and `extensions`. The
+   * UI provider (`config/telescope_ui.ts`) snapshots core settings and mounts its routes at boot;
+   * restart it to apply UI route changes.
+   *
+   * ```ts
+   * import { TelescopeService } from '@adonis-agora/telescope'
+   * const telescope = await app.container.make(TelescopeService)
+   * await telescope.reload()
+   * ```
+   */
+  reload(nextConfig?: TelescopeConfig): Promise<ResolvedTelescopeConfig> {
+    const run = this.reloadQueue.then(
+      () => this.#performReload(nextConfig),
+      () => this.#performReload(nextConfig),
+    );
+    this.reloadQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /** Reject boot-wired changes before building anything. */
+  #assertReloadable(previous: ResolvedTelescopeConfig, next: ResolvedTelescopeConfig): void {
+    const refuse = (field: string): never => {
+      throw new Error(
+        `[@adonis-agora/telescope] reload() cannot change \`${field}\` without a restart (it is wired at boot)`,
+      );
+    };
+    if (previous.enabled !== next.enabled) refuse('enabled');
+    if (this.#topologySnapshot(previous) !== this.#topologySnapshot(next)) {
+      refuse('topology (mode, tenant/transport or ingest route/limits)');
+    }
+    if (next.topology.topology === 'tenant' && !this.sameStoreChoice(previous, next)) {
+      refuse('the tenant local store');
+    }
+    const bootOnly: Array<[string, unknown, unknown]> = [
+      ['clientErrors', previous.clientErrors, next.clientErrors],
+      ['checks', previous.checks, next.checks],
+      ['health', previous.health, next.health],
+      ['fleet', previous.fleet, next.fleet],
+      ['discovery', previous.discovery, next.discovery],
+      ['consoleCommands', previous.consoleCommands, next.consoleCommands],
+      ['prometheus', previous.prometheus, next.prometheus],
+      ['extensions', previous.extensions, next.extensions],
+    ];
+    for (const [field, before, after] of bootOnly) {
+      if (configKey(before, 'structural') !== configKey(after, 'structural')) {
+        refuse(field);
+      }
+    }
+  }
+
+  /** Structural topology snapshot: boot-wired functions are fixed, data/config are compared. */
+  #topologySnapshot(config: ResolvedTelescopeConfig): string {
+    const topology = config.topology;
+    const transportKey = (transport: { driver?: string; describe?: () => string } | null) =>
+      transport === null
+        ? null
+        : `${transport.driver ?? ''}|${typeof transport.describe === 'function' ? transport.describe() : ''}`;
+    if (topology.topology === 'standalone') return 'standalone';
+    if (topology.topology === 'control-plane') {
+      return configKey(
+        {
+          mode: 'control-plane',
+          ingest: topology.ingest,
+          transport: transportKey(topology.transport),
+        },
+        'structural',
+      );
+    }
+    return configKey(
+      {
+        mode: 'tenant',
+        partition: topology.tenant.partition,
+        relay: topology.tenant.relay === true,
+        local: topology.tenant.local ?? null,
+        buffer: topology.buffer,
+        url: typeof topology.tenant.url === 'string' ? topology.tenant.url : null,
+        transport: transportKey(topology.transport),
+      },
+      'structural',
+    );
+  }
+
+  async #performReload(nextConfig?: TelescopeConfig): Promise<ResolvedTelescopeConfig> {
+    if (this.activeConfig === undefined) {
+      throw new Error(
+        '[@adonis-agora/telescope] reload() is only available after TelescopeProvider.boot() (config/telescope.ts)',
+      );
+    }
+    const previous = this.activeConfig;
+    const loaded = await this.loadConfig(nextConfig);
+    const next = loaded.resolved;
+    this.#assertReloadable(previous, next);
+
+    // Anything below can throw; nothing live has been touched yet.
+    const store = await this.buildStoreState(next, {
+      config: previous,
+      localStore: this.localStore,
+      remote: this.remote,
+      store: this.store ?? new InMemoryTelescopeStore(),
+      entryEvents: this.entryEvents,
+    });
+
+    const diagnosticsEnabled = next.watchers.has('diagnostics');
+    const diagnosticsChanged =
+      previous.watchers.has('diagnostics') !== diagnosticsEnabled ||
+      store.storeChanged ||
+      (diagnosticsEnabled && configKey(previous.diagnostics) !== configKey(next.diagnostics));
+    let diagnosticsWatcher = this.diagnosticsWatcher;
+    if (diagnosticsChanged) {
+      diagnosticsWatcher = diagnosticsEnabled
+        ? new DiagnosticsWatcher(store.store, {
+            exclude: next.diagnostics.exclude,
+            recordClaimed: next.diagnostics.recordClaimed,
+          })
+        : null;
+    }
+
+    const logsEnabled = next.watchers.has('logs');
+    const logsChanged =
+      previous.watchers.has('logs') !== logsEnabled ||
+      (logsEnabled &&
+        (previous.logs.minLevel !== next.logs.minLevel ||
+          configKey(previous.logs.tags) !== configKey(next.logs.tags)));
+    let logsWatcher = this.logsWatcher;
+    let logsLogger = this.logsLogger;
+    let applyLogsChange = logsChanged;
+    if (logsChanged) {
+      if (logsEnabled) {
+        let logger: LoggerLike | null = null;
+        try {
+          logger = (await this.app.container.make('logger')) as unknown as LoggerLike;
+        } catch (err) {
+          console.error(
+            `TelescopeProvider: could not resolve the logger: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+        if (logger !== null) {
+          logsWatcher = new LogsWatcher({ minLevel: next.logs.minLevel, tags: next.logs.tags });
+          logsLogger = logger;
+        } else if (this.logsWatcher !== null) {
+          // Keep the previous working watcher rather than dropping the tap on a transient miss.
+          logsWatcher = this.logsWatcher;
+          logsLogger = this.logsLogger;
+          applyLogsChange = false;
+        } else {
+          logsWatcher = null;
+          logsLogger = null;
+        }
+      } else {
+        logsWatcher = null;
+      }
+    }
+
+    const pruneChanged = !sameConfigValue(previous.prune, next.prune, 'structural');
+    const pruner = pruneChanged
+      ? next.prune.enabled
+        ? new TelescopePruner(store.store, next.prune)
+        : null
+      : this.pruner;
+    const overloadChanged = !sameConfigValue(previous.overload, next.overload, 'structural');
+    const overloadGuard = overloadChanged
+      ? next.overload.enabled
+        ? new OverloadGuard(next.overload, runtimePauseController)
+        : null
+      : this.overloadGuard;
+
+    const extensionsChanged =
+      previous.extensions.length !== next.extensions.length ||
+      configKey(previous.extensions) !== configKey(next.extensions);
+    const extensionRegistryChanged = store.storeChanged || extensionsChanged;
+    const extensionRegistry = extensionRegistryChanged
+      ? await this.buildExtensionRegistry(next, store.store)
+      : this.extensionRegistry;
+
+    const propagationChanged =
+      previous.propagationConfigured !== next.propagationConfigured ||
+      configKey(previous.propagation) !== configKey(next.propagation);
+    // Install the replacement propagation last in prepare: installPropagation replaces the
+    // process hook atomically, and the old stop function becomes a no-op once superseded.
+    const stopPropagation = propagationChanged
+      ? installPropagation(next.propagation, next.propagationConfigured)
+      : this.stopPropagation;
+
+    const prepared: PreparedCoreReload = {
+      raw: loaded.raw,
+      config: next,
+      store,
+      diagnosticsWatcher,
+      diagnosticsChanged,
+      logsWatcher,
+      logsLogger,
+      logsChanged: applyLogsChange,
+      pruner,
+      prunerChanged: pruneChanged,
+      overloadGuard,
+      overloadChanged,
+      extensionRegistry,
+      extensionRegistryChanged,
+      stopPropagation,
+      propagationChanged,
+    };
+    return this.#commitReload(prepared);
+  }
+
+  async #commitReload(prepared: PreparedCoreReload): Promise<ResolvedTelescopeConfig> {
+    const config = prepared.config;
+    const old = {
+      localStore: this.localStore,
+      remote: this.remote,
+      store: this.store,
+      entryEvents: this.entryEvents,
+      diagnosticsWatcher: this.diagnosticsWatcher,
+      logsWatcher: this.logsWatcher,
+      logsLogger: this.logsLogger,
+      pruner: this.pruner,
+      overloadGuard: this.overloadGuard,
+      stopPropagation: this.stopPropagation,
+    };
+
+    if (prepared.diagnosticsChanged) old.diagnosticsWatcher?.stop();
+    if (prepared.logsChanged) old.logsWatcher?.stop();
+    if (prepared.prunerChanged) old.pruner?.stop();
+    if (prepared.overloadChanged) {
+      old.overloadGuard?.stop();
+      setTelescopePaused(false);
+    }
+
+    try {
+      if (prepared.diagnosticsChanged) prepared.diagnosticsWatcher?.start();
+      if (prepared.logsChanged && prepared.logsWatcher !== null && prepared.logsLogger !== null) {
+        prepared.logsWatcher.start(prepared.logsLogger);
+      }
+      if (prepared.prunerChanged) prepared.pruner?.start();
+      if (prepared.overloadChanged) prepared.overloadGuard?.start();
+    } catch (error) {
+      // Roll back the watchers/timers stopped above; the live state was not swapped yet.
+      if (prepared.diagnosticsChanged) {
+        prepared.diagnosticsWatcher?.stop();
+        old.diagnosticsWatcher?.start();
+      }
+      if (prepared.logsChanged) {
+        prepared.logsWatcher?.stop();
+        if (old.logsWatcher !== null && old.logsLogger !== null) {
+          old.logsWatcher.start(old.logsLogger);
+        }
+      }
+      if (prepared.prunerChanged) {
+        prepared.pruner?.stop();
+        old.pruner?.start();
+      }
+      if (prepared.overloadChanged) {
+        prepared.overloadGuard?.stop();
+        old.overloadGuard?.start();
+      }
+      throw error;
+    }
+
+    // Atomic, synchronous swap of all config-dependent references.
+    this.activeConfig = config;
+    this.localStore = prepared.store.localStore;
+    this.remote = prepared.store.remote;
+    this.store = prepared.store.store;
+    this.entryEvents = prepared.store.entryEvents;
+    this.diagnosticsWatcher = prepared.diagnosticsWatcher;
+    this.logsWatcher = prepared.logsWatcher;
+    this.logsLogger = prepared.logsLogger;
+    this.pruner = prepared.pruner;
+    this.overloadGuard = prepared.overloadGuard;
+    if (prepared.extensionRegistryChanged) {
+      this.extensionRegistry = prepared.extensionRegistry;
+      setTelescopeExtensionRegistry(prepared.extensionRegistry);
+    }
+    if (prepared.propagationChanged) {
+      old.stopPropagation?.();
+      this.stopPropagation = prepared.stopPropagation;
+    }
+
+    if (config.enabled) {
+      setTelescopeRuntime(
+        prepared.store.store,
+        config.watchers.has('request'),
+        config.requestCapture,
+        config.requestEnrichment,
+      );
+      setTelescopeEntryEvents(prepared.store.entryEvents);
+      setTelescopeRecordHeartbeat(config.recordHeartbeat);
+      setTelescopeIgnoreRequestPaths(config.ignoreRequestPaths);
+      replaceEnabledWatchers('core', config.watchers);
+      prepared.store.remote?.start();
+    } else {
+      resetTelescopeRuntime();
+      clearEnabledWatchers('core');
+    }
+    this.service?.applyStore(prepared.store.store, this.pulseOptionsFor(config));
+
+    // Best-effort cleanup of replaced resources. Unchanged stores/buses were reused above.
+    if (old.entryEvents !== null && old.entryEvents !== prepared.store.entryEvents) {
+      old.entryEvents.clear();
+    }
+    if (
+      prepared.store.localChanged &&
+      old.localStore !== null &&
+      old.localStore !== prepared.store.localStore
+    ) {
+      await this.#disposeStore(old.localStore);
+    }
+    if (prepared.store.remoteChanged && old.remote !== null) {
+      await this.#disposeStore(old.remote);
+    }
+    return config;
+  }
+
+  async #disposeStore(store: TelescopeStore): Promise<void> {
+    const candidate = store as TelescopeStore & {
+      flush?: () => Promise<void>;
+      close?: () => Promise<void>;
+    };
+    const work = async () => {
+      if (typeof candidate.flush === 'function') await candidate.flush();
+      if (typeof candidate.close === 'function') await candidate.close();
+    };
+    await Promise.race([
+      work().catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 5000).unref()),
+    ]);
+  }
+
   /** The app is serving: this instance is ready. */
   async ready() {
     // Providers that composed onto the global dispatcher during boot (an auth token, an
@@ -297,7 +696,8 @@ export default class TelescopeProvider {
    */
   private async startConsoleCommands(): Promise<void> {
     if (this.off) return;
-    const config = resolveConfig(this.app.config.get<TelescopeConfig>('telescope', {}));
+    const config =
+      this.activeConfig ?? resolveConfig(this.app.config.get<TelescopeConfig>('telescope', {}));
     const commands = config.consoleCommands;
     const store = this.store;
     if (!config.enabled || commands === null || store === null || this.stopConsoleCommands) return;
@@ -398,9 +798,9 @@ export default class TelescopeProvider {
         (command) =>
           consoleCommandHandler({
             // Built per command: the queue manager and health checks are read from the runtime
-            // slots other providers fill.
-            apis: buildConsoleApis(store, {
-              coreConfig: config,
+            // slots other providers fill. The store/config are read live so a reload is visible here.
+            apis: buildConsoleApis(this.store ?? store, {
+              coreConfig: this.activeConfig ?? config,
               uiConfig: { replay: { enabled: actions.replay === true } },
               container: { make: (token) => this.app.container.make(token as never) },
               audit: () => {},
@@ -455,13 +855,48 @@ export default class TelescopeProvider {
   }
 
   /**
+   * The raw `config/telescope.ts` export as currently loaded (a plain config object or a
+   * `configProvider` created with `configProvider.create(...)` from `@adonisjs/core`).
+   */
+  private currentRawConfigSource(): unknown {
+    if (!this.rawConfigCaptured) {
+      this.rawConfig = this.app.config.get<unknown>('telescope', {});
+      this.rawConfigCaptured = true;
+    }
+    const current = this.app.config.get<unknown>('telescope', this.rawConfig);
+    return current === undefined ? this.rawConfig : current;
+  }
+
+  /**
+   * Resolve and validate one config source: resolve a configProvider (or use a plain object),
+   * fill a tenant's missing identity from authkit-client, run `defineConfig` (topology/checks/
+   * health/fleet/propagation/discovery validation) and finally `resolveConfig`.
+   */
+  private async loadConfig(
+    input?: TelescopeConfig,
+  ): Promise<{ raw: TelescopeConfig; resolved: ResolvedTelescopeConfig }> {
+    const source = input !== undefined ? input : this.currentRawConfigSource();
+    const resolvedRaw = ((await configProvider.resolve<unknown>(this.app, source)) ??
+      source ??
+      {}) as TelescopeConfig | undefined;
+    const raw =
+      resolvedRaw !== null && typeof resolvedRaw === 'object'
+        ? resolvedRaw
+        : ({} as TelescopeConfig);
+    // `topology: 'tenant'` without url/token/partition: @adonis-agora/authkit-client supplies them.
+    await fillTenantFromAuthkit(this.app.container, raw);
+    defineConfig(raw);
+    return { raw, resolved: resolveConfig(raw) };
+  }
+
+  /**
    * `resolveConfig`, except that a tenant missing url/token/partition (and no authkit-client to
    * supply them) fails only where entries would be sent: the web process, and an ace command that
    * stays alive (a worker). Other ace commands, the REPL and tests run without telescope and warn.
    */
-  private async resolveOrSkip(raw: TelescopeConfig): Promise<ResolvedTelescopeConfig | null> {
+  private async resolveBootConfig(): Promise<ResolvedTelescopeConfig | null> {
     try {
-      return resolveConfig(raw);
+      return (await this.loadConfig()).resolved;
     } catch (error) {
       if (!(error instanceof MissingTenantError) || this.serves()) throw error;
       this.off = true;
@@ -481,6 +916,172 @@ export default class TelescopeProvider {
       }
       return null;
     }
+  }
+
+  /** Defaults for the {@link TelescopeService.getHealth} pulse rollup from a resolved config. */
+  private pulseOptionsFor(config: ResolvedTelescopeConfig | undefined): PulseServiceOptions {
+    if (config === undefined) return {};
+    return {
+      windowMs: config.pulse.windowMs,
+      topN: config.pulse.topN,
+      buckets: config.pulse.buckets,
+      slowRouteMs: config.pulse.slowRouteMs,
+      cards: config.pulse.cards,
+      ...(config.nPlusOne.enabled ? { nPlusOneThreshold: config.nPlusOne.threshold } : {}),
+    };
+  }
+
+  /** The store the config selects, for comparing store choices across reloads. */
+  private storeChoiceName(config: ResolvedTelescopeConfig): string | null {
+    if (config.topology.topology === 'tenant') return config.topology.tenant.local ?? null;
+    return typeof config.store === 'string' ? config.store : null;
+  }
+
+  /** Whether two resolved configs select/configure the same underlying store (avoid rebuilding it). */
+  private sameStoreChoice(
+    previous: ResolvedTelescopeConfig,
+    next: ResolvedTelescopeConfig,
+  ): boolean {
+    const prevName = this.storeChoiceName(previous);
+    const nextName = this.storeChoiceName(next);
+    if (prevName !== nextName) return false;
+    if (prevName === null || nextName === null) {
+      if (prevName !== nextName) return false;
+      const prevStore = typeof previous.store === 'string' ? null : previous.store;
+      const nextStore = typeof next.store === 'string' ? null : next.store;
+      return prevStore === nextStore;
+    }
+    const prevProvider = previous.stores[prevName];
+    const nextProvider = next.stores[nextName];
+    if (prevProvider !== undefined || nextProvider !== undefined) {
+      return sameStoreProvider(prevProvider, nextProvider);
+    }
+    return prevName === 'memory' && previous.maxEntries === next.maxEntries;
+  }
+
+  /**
+   * Build the raw topology store for `config`: standalone/control-plane is the built local store,
+   * while a tenant wraps it (as the tee) in a {@link RemoteTelescopeStore} over the configured
+   * transport. Returns the remote so the caller can start it after committing.
+   */
+  private createTopologyStore(
+    local: TelescopeStore | null,
+    config: ResolvedTelescopeConfig,
+  ): { store: TelescopeStore; remote: RemoteTelescopeStore | null } {
+    if (config.topology.topology !== 'tenant') {
+      return { store: local ?? new InMemoryTelescopeStore(), remote: null };
+    }
+    const { tenant, buffer, transport } = config.topology;
+    // The driver's peer is imported only now. A channel that cannot be built (a missing package,
+    // no connection) is logged once; entries stay buffered and every send says why.
+    const channel = transport.tenant({
+      app: this.app as unknown as NonNullable<TransportContext['app']>,
+      timeoutMs: buffer.timeoutMs,
+      logger: { warn: (message) => void this.warn(message) },
+    });
+    channel.catch(
+      (error: unknown) =>
+        void this.warn(
+          `[@adonis-agora/telescope] the ${transport.describe()} transport could not start: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+    );
+    const remote = new RemoteTelescopeStore({
+      channel,
+      partition: tenant.partition,
+      token: tenant.token,
+      relay: tenant.relay === true,
+      buffer,
+      tee: local,
+    });
+    return { store: remote, remote };
+  }
+
+  /**
+   * Build the store pipeline (raw store -> topology -> redaction -> sampling -> OTel -> streaming
+   * -> tenant tags) for `config`, reusing the previous raw store/remote/bus and final decorated
+   * store whenever their config sections did not change.
+   */
+  private async buildStoreState(
+    config: ResolvedTelescopeConfig,
+    previous?: {
+      config: ResolvedTelescopeConfig;
+      localStore: TelescopeStore | null;
+      remote: RemoteTelescopeStore | null;
+      store: TelescopeStore;
+      entryEvents: EntryEvents | null;
+    },
+  ): Promise<PreparedStoreState> {
+    const localUnchanged = previous !== undefined && this.sameStoreChoice(previous.config, config);
+    const localStore = localUnchanged ? previous.localStore : await this.buildStore(config);
+    const localChanged = previous === undefined || localStore !== previous.localStore;
+
+    let remote = previous?.remote ?? null;
+    let built: TelescopeStore;
+    let remoteChanged = false;
+    if (config.topology.topology === 'tenant') {
+      if (
+        previous !== undefined &&
+        !localChanged &&
+        remote !== null &&
+        previous.config.topology.topology === 'tenant'
+      ) {
+        built = remote;
+      } else {
+        const created = this.createTopologyStore(localStore, config);
+        built = created.store;
+        remote = created.remote;
+        remoteChanged = true;
+      }
+    } else {
+      remote = null;
+      built = localStore ?? new InMemoryTelescopeStore();
+    }
+
+    const wrapperShape = (c: ResolvedTelescopeConfig) => ({
+      redact: c.redact,
+      sampling: c.sampling,
+      stream: c.stream,
+      otel: c.otel,
+      tenancy: c.tenancy,
+      tenancySlotAvailable: tenancySlot() !== undefined,
+    });
+    const wrappersUnchanged =
+      previous !== undefined &&
+      localStore === previous.localStore &&
+      remote === previous.remote &&
+      sameConfigValue(wrapperShape(previous.config), wrapperShape(config), 'identity');
+
+    let store: TelescopeStore;
+    let entryEvents: EntryEvents | null;
+    if (wrappersUnchanged && previous !== undefined) {
+      store = previous.store;
+      entryEvents = previous.entryEvents;
+    } else {
+      let decorated = this.applyRedaction(built, config);
+      decorated = this.applySampling(decorated, config);
+      decorated = await this.applyOtel(decorated, config);
+      entryEvents = null;
+      if (config.stream.enabled) {
+        // Reuse the existing SSE bus so a UI stream route subscribed before the reload keeps
+        // receiving entries from the rebuilt write pipeline.
+        entryEvents = previous?.entryEvents ?? new EntryEvents();
+        decorated = new StreamingTelescopeStore(decorated, entryEvents);
+      }
+      if (config.tenancy.enabled !== false && tenancySlot() !== undefined) {
+        decorated = new TenantTaggingStore(decorated, config.tenancy);
+      }
+      store = decorated;
+    }
+
+    return {
+      localStore,
+      remote,
+      store,
+      entryEvents,
+      localChanged,
+      remoteChanged,
+      storeChanged: previous === undefined || store !== previous.store,
+    };
   }
 
   /** Whether this process serves (web, or a host without environments): only it long-polls. */
@@ -718,41 +1319,6 @@ export default class TelescopeProvider {
     return new MemoryFleetStore();
   }
 
-  /**
-   * `topology: 'tenant'`: entries go to the control plane through a {@link RemoteTelescopeStore}
-   * (the innermost store, so redaction, sampling and tenant tags apply before an entry is sent).
-   * With `tenant.local` they are also kept in that local store, which the app's console reads.
-   */
-  private applyTopology(
-    local: TelescopeStore | null,
-    config: ResolvedTelescopeConfig,
-  ): TelescopeStore {
-    if (config.topology.topology !== 'tenant') return local ?? new InMemoryTelescopeStore();
-    const { tenant, buffer, transport } = config.topology;
-    // Built at boot; the driver's peer is imported only now. A channel that cannot be built (a
-    // missing package, no connection) is logged once; entries stay buffered and every send says why.
-    const channel = transport.tenant({
-      app: this.app as unknown as NonNullable<TransportContext['app']>,
-      timeoutMs: buffer.timeoutMs,
-      logger: { warn: (message) => void this.warn(message) },
-    });
-    channel.catch(
-      (error: unknown) =>
-        void this.warn(
-          `[@adonis-agora/telescope] the ${transport.describe()} transport could not start: ${error instanceof Error ? error.message : String(error)}`,
-        ),
-    );
-    this.remote = new RemoteTelescopeStore({
-      channel,
-      partition: tenant.partition,
-      token: tenant.token,
-      relay: tenant.relay === true,
-      buffer,
-      tee: local,
-    });
-    return this.remote;
-  }
-
   /** `topology: 'control-plane'`: `POST <path>/ingest` and `GET <path>/whoami`. */
   private async registerIngest(config: ResolvedTelescopeConfig): Promise<void> {
     if (config.topology.topology !== 'control-plane') return;
@@ -833,7 +1399,8 @@ export default class TelescopeProvider {
   ): Promise<void> {
     const ingestor = new ClientErrorIngestor({
       config: config.clientErrors,
-      record: storeRecorder(store),
+      // Resolve the active store per report so a live reload's new store is used.
+      record: (input) => storeRecorder(this.store ?? store)(input),
       isPaused: () => getTelescopeRuntime().paused,
     });
     const router = await this.app.container.make('router');
@@ -915,19 +1482,6 @@ export default class TelescopeProvider {
   private applySampling(store: TelescopeStore, config: ResolvedTelescopeConfig): TelescopeStore {
     if (Object.keys(config.sampling).length === 0) return store;
     return new SamplingTelescopeStore(store, config.sampling);
-  }
-
-  /**
-   * Wrap the store with the OUTERMOST streaming decorator so each persisted entry
-   * — already redacted (inner) and post-sampling (this sees only entries that were
-   * stored) — is published to the SSE bus the UI stream route subscribes to.
-   * Skipped when `config.stream.enabled` is `false`. The decorator is a no-op while
-   * no client is connected, so it stays zero-overhead by default.
-   */
-  private applyStreaming(store: TelescopeStore, config: ResolvedTelescopeConfig): TelescopeStore {
-    if (!config.stream.enabled) return store;
-    this.entryEvents = new EntryEvents();
-    return new StreamingTelescopeStore(store, this.entryEvents);
   }
 
   /**
@@ -1065,8 +1619,15 @@ export default class TelescopeProvider {
     this.diagnosticsWatcher = null;
     this.logsWatcher?.stop();
     this.logsWatcher = null;
+    this.logsLogger = null;
     this.entryEvents?.clear();
     this.entryEvents = null;
+    this.extensionRegistry = null;
+    this.activeConfig = undefined;
+    this.rawConfigCaptured = false;
+    this.rawConfig = undefined;
+    this.reloadQueue = Promise.resolve();
+    clearEnabledWatchers('core');
     if (this.otelReaderInstalled) {
       setOtelTraceIdReader(null);
       setOtelSpanReader(null);

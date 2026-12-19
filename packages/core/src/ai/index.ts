@@ -24,6 +24,7 @@ export {
 } from './diagnosis_cache.js';
 export type {
   DiagnoserLike,
+  DiagnosisCoordinatorConfigHooks,
   DiagnosisCoordinatorOptions,
   DiagnosisSummary,
 } from './diagnosis_coordinator.js';
@@ -35,7 +36,7 @@ export {
 } from './diagnosis_coordinator.js';
 
 // — factory (constructs the real Anthropic client) —
-export { createDiagnoser } from './factory.js';
+export { createDiagnoser, resolveDiagnoserOptions } from './factory.js';
 export type { RelatedEntrySummary } from './prompt.js';
 // — prompt —
 export { buildUserPrompt, STACK_FRAME_LIMIT, SYSTEM_PROMPT } from './prompt.js';

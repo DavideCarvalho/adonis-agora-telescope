@@ -1,3 +1,4 @@
+import { configProvider } from '@adonisjs/core';
 import type { ApplicationService } from '@adonisjs/core/types';
 import {
   resolveConfig as resolveTelescopeConfig,
@@ -149,11 +150,15 @@ export default class TelescopeUiProvider {
     }
   }
 
-  private resolve(): ResolvedTelescopeUiConfig {
-    return resolveConfig(
-      this.app.config.get<TelescopeUiConfig | undefined>('telescope_ui', undefined),
-      { inProduction: this.app.inProduction === true },
-    );
+  private async resolve(): Promise<ResolvedTelescopeUiConfig> {
+    const source = this.app.config.get<TelescopeUiConfig | undefined>('telescope_ui', undefined);
+    const resolvedValue = await configProvider.resolve<TelescopeUiConfig | null>(this.app, source);
+    const resolved = (resolvedValue === null ? source : resolvedValue) as
+      | TelescopeUiConfig
+      | undefined;
+    return resolveConfig(resolved && typeof resolved === 'object' ? resolved : undefined, {
+      inProduction: this.app.inProduction === true,
+    });
   }
 
   /** Audit one extension action (log line + a `diagnostic` entry). */
@@ -168,7 +173,7 @@ export default class TelescopeUiProvider {
   }
 
   async boot() {
-    const config = this.resolve();
+    const config = await this.resolve();
     if (!config.enabled) return;
     // Without `authorize` the console is open outside production and denies every request in
     // production: say so once, at boot, in every environment.
@@ -193,7 +198,11 @@ export default class TelescopeUiProvider {
       return;
     }
 
-    const rawCoreConfig = this.app.config.get<TelescopeConfig>('telescope', {});
+    const coreSource = this.app.config.get<unknown>('telescope', {});
+    const resolvedCore = await configProvider.resolve<TelescopeConfig>(this.app, coreSource);
+    const rawCoreConfig = (
+      resolvedCore === null ? coreSource : (resolvedCore ?? {})
+    ) as TelescopeConfig;
     await fillTenantFromAuthkit(this.app.container, rawCoreConfig);
     const coreConfig = resolveTelescopeConfig(rawCoreConfig);
 

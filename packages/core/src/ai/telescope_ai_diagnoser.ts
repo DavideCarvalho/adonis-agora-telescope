@@ -59,12 +59,12 @@ export interface DiagnoseOptions {
  * rather than throwing into the caller's path.
  */
 export class TelescopeAiDiagnoser {
-  private readonly client: AnthropicMessagesClient;
-  private readonly model: string;
-  private readonly maxTokens: number;
-  private readonly enabled: boolean;
-  private readonly cache: DiagnosisStore;
-  private readonly logger: (message: string) => void;
+  private client: AnthropicMessagesClient;
+  private model: string;
+  private maxTokens: number;
+  private enabled: boolean;
+  private cache: DiagnosisStore;
+  private logger: (message: string) => void;
 
   constructor(options: TelescopeAiDiagnoserOptions) {
     this.client = options.client;
@@ -72,6 +72,16 @@ export class TelescopeAiDiagnoser {
     this.maxTokens = options.maxTokens;
     this.enabled = options.enabled ?? true;
     this.cache = options.cache ?? new DiagnosisCache();
+    this.logger = options.logger ?? ((message) => console.warn(message));
+  }
+
+  /** Apply new resolved options in place (live config reload keeps the same diagnoser instance). */
+  applyOptions(options: TelescopeAiDiagnoserOptions): void {
+    this.client = options.client;
+    this.model = options.model;
+    this.maxTokens = options.maxTokens;
+    this.enabled = options.enabled ?? true;
+    if (options.cache !== undefined) this.cache = options.cache;
     this.logger = options.logger ?? ((message) => console.warn(message));
   }
 

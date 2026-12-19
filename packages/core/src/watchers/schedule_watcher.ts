@@ -233,6 +233,19 @@ export class ScheduleWatcher {
     this.registrations.delete(name);
   }
 
+  /**
+   * Copy of the raw registrations (used by the provider to carry the Live Schedules registry
+   * across a live config reload that replaces this watcher instance). `@internal`
+   */
+  snapshotRegistrations(): ScheduleRegistration[] {
+    return [...this.registrations.values()];
+  }
+
+  /** Restore registrations taken with {@link snapshotRegistrations}. `@internal` */
+  restoreRegistrations(registrations: readonly ScheduleRegistration[]): void {
+    for (const registration of registrations) this.register(registration);
+  }
+
   /** Every registered schedule, with `nextRunAt` computed from `now`. Order is registration order. */
   list(): RegisteredSchedule[] {
     const now = this.clock.now();

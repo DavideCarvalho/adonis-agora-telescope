@@ -50,7 +50,6 @@ export type {
   HttpClientWatcherOptions,
   OutgoingCall,
 } from './http_client_watcher.js';
-
 // — http-client (outbound) watcher —
 export {
   buildHttpClientEntry,
@@ -170,3 +169,6 @@ export {
   toRegisteredSchedule,
   unregisterSchedule,
 } from './schedule_watcher.js';
+export type { TelescopeWatchersConfigHooks } from './service.js';
+// — live reloadable runtime (bound by TelescopeWatchersProvider) —
+export { TelescopeWatchersService } from './service.js';

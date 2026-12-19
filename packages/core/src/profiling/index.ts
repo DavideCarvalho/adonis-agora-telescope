@@ -17,6 +17,7 @@ export { defineConfig, resolveConfig } from './define_config.js';
 export type {
   ProfileHandle,
   ProfilerLike,
+  ProfilerServiceConfigHooks,
   ProfilerServiceDeps,
   ProfilerStatus,
 } from './profiler_service.js';

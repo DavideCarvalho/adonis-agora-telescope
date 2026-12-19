@@ -49,6 +49,9 @@ export * from './integrations/index.js';
 export { DEFAULT_MAX_FAMILIES, NewExceptionTracker } from './new_exception_tracker.js';
 // — duration helper —
 export { durationToMs } from './parse_duration.js';
+export type { TelescopeAlertsConfigHooks } from './service.js';
+// — live reloadable runtime (bound by TelescopeAlertsProvider) —
+export { TelescopeAlertsService } from './service.js';
 export type { SlackChannelOptions, SlackMessage } from './slack_format.js';
 // — slack formatting —
 export { formatSlackMessage } from './slack_format.js';

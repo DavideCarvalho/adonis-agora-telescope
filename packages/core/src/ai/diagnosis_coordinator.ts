@@ -1,4 +1,5 @@
 import type { Entry } from '../entry.js';
+import type { ResolvedTelescopeAiConfig, TelescopeAiConfig } from './define_config.js';
 import type { Diagnosis, ExceptionEntryContent } from './diagnoser.js';
 import type { DiagnoseOptions } from './telescope_ai_diagnoser.js';
 
@@ -38,6 +39,14 @@ export interface DiagnosisSummary {
 }
 
 /** Construction deps for {@link DiagnosisCoordinator}. */
+/** Provider-supplied reload hooks for {@link DiagnosisCoordinator.reload}. */
+export interface DiagnosisCoordinatorConfigHooks {
+  /** Re-resolve `config/telescope_ai.ts` (or validate an explicit config) and apply it atomically. */
+  reload: (nextConfig?: TelescopeAiConfig) => Promise<ResolvedTelescopeAiConfig>;
+  /** The resolved config currently applied, when built by the provider. */
+  config?: () => ResolvedTelescopeAiConfig | undefined;
+}
+
 export interface DiagnosisCoordinatorOptions {
   /**
    * The resolved diagnoser, or `null` when AI is unconfigured. When `null`,
@@ -49,6 +58,8 @@ export interface DiagnosisCoordinatorOptions {
   timeoutMs?: number;
   /** Failure log sink. Defaults to `console.warn`. */
   logger?: (message: string) => void;
+  /** Provider hooks for live reload (`TelescopeAiProvider`). `@internal` */
+  configHooks?: DiagnosisCoordinatorConfigHooks;
 }
 
 /**
@@ -69,9 +80,10 @@ export interface DiagnosisCoordinatorOptions {
  *    the host's MCP transport or alert flush path.
  */
 export class DiagnosisCoordinator {
-  private readonly diagnoser: DiagnoserLike | null;
-  private readonly timeoutMs: number;
-  private readonly logger: (message: string) => void;
+  private diagnoser: DiagnoserLike | null;
+  private timeoutMs: number;
+  private logger: (message: string) => void;
+  private readonly configHooks: DiagnosisCoordinatorConfigHooks | undefined;
   /** In-flight diagnoses keyed by family hash, so concurrent callers coalesce. */
   private readonly inFlight = new Map<string, Promise<Diagnosis | null>>();
 
@@ -79,6 +91,35 @@ export class DiagnosisCoordinator {
     this.diagnoser = options.diagnoser;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.logger = options.logger ?? ((message) => console.warn(message));
+    this.configHooks = options.configHooks;
+  }
+
+  /** The resolved AI config currently applied by the provider, when provider-bound. */
+  get config(): ResolvedTelescopeAiConfig | undefined {
+    return this.configHooks?.config?.();
+  }
+
+  /** Swap the diagnoser/timeout/logger in place (used by the provider after a successful reload). */
+  applyOptions(
+    options: Pick<DiagnosisCoordinatorOptions, 'diagnoser' | 'timeoutMs' | 'logger'>,
+  ): void {
+    this.diagnoser = options.diagnoser;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.logger = options.logger ?? ((message) => console.warn(message));
+  }
+
+  /**
+   * Live config reload. Without an argument re-resolves `config/telescope_ai.ts` (plain config or
+   * `configProvider`); with an argument validates and applies it. Keeps this singleton instance
+   * and its runtime slot; on failure throws and keeps the previous config working.
+   */
+  reload(nextConfig?: TelescopeAiConfig): Promise<ResolvedTelescopeAiConfig> {
+    if (this.configHooks === undefined) {
+      throw new Error(
+        '[@adonis-agora/telescope/ai] reload() is only available on the DiagnosisCoordinator bound by TelescopeAiProvider (config/telescope_ai.ts)',
+      );
+    }
+    return this.configHooks.reload(nextConfig);
   }
 
   /** Whether a real diagnoser is wired. When `false`, all diagnose calls no-op to `null`. */
