@@ -1,5 +1,11 @@
 # @adonis-agora/telescope
 
+## 1.2.0
+
+### Minor Changes
+
+- [#524](https://github.com/DavideCarvalho/adonis-agora-telescope/pull/524) [`c6c25c3`](https://github.com/DavideCarvalho/adonis-agora-telescope/commit/c6c25c3a69e507401fe1346a6a6aa147e5a174e0) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - Support `configProvider` resolution and live config reload on the main singleton (`reload(nextConfig?)`), with validation, atomic swap, rollback to the previous config on failure, and boot-only field guards.
+
 ## 1.1.3
 
 ### Patch Changes
