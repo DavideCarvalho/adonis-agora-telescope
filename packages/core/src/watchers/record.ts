@@ -32,22 +32,19 @@ export function resolveStore(): TelescopeStore | null {
  * `traceId` explicitly, mirroring how the core watchers correlate entries.
  */
 export function safeRecord(input: RecordInput | (() => RecordInput), source: string): void {
-  let store: TelescopeStore | null;
-  try {
-    store = resolveStore();
-  } catch (err) {
-    reportError(source, err);
-    return;
-  }
+  const runtime = getTelescopeRuntime();
+  const store: TelescopeStore | null = runtime.store;
   if (!store) return;
   // Honour the overload guard's shed flag: while paused, drop new entries so a
   // lagging event loop is never made worse by telescope's own write path.
-  if (getTelescopeRuntime().paused) return;
+  if (runtime.paused) return;
   // Drop liveness probes. A producer only enters `runAsHeartbeat` to say "this read
   // asks whether there is work" — the answer is not an event either way, and the work
   // it finds is recorded on its own. Set `recordHeartbeat: true` in config/telescope.ts
   // to keep them (debugging the poll loop itself is the case that wants them).
-  if (isHeartbeat() && !getTelescopeRuntime().recordHeartbeat) return;
+  // Check the runtime flag first so the AsyncLocalStorage lookup is skipped when probes
+  // are recorded (the default is to drop them, so the lookup still runs then).
+  if (!runtime.recordHeartbeat && isHeartbeat()) return;
   // Telescope's own store queries (see self_scope.ts) are not app activity.
   if (isTelescopeWork()) return;
 
@@ -56,8 +53,16 @@ export function safeRecord(input: RecordInput | (() => RecordInput), source: str
     const resolved: RecordInput =
       built.traceId === undefined ? { ...built, traceId: currentTraceId() } : built;
     // Fire-and-forget: the store is async but the subscriber is sync. Swallow
-    // rejections so an observed code path is never affected by telescope.
-    void Promise.resolve(store.record(resolved)).catch((err) => reportError(source, err));
+    // rejections so an observed code path is never affected by telescope. Attach
+    // the rejection handler directly (no extra `Promise.resolve` wrapper per entry).
+    const pending = store.record(resolved) as PromiseLike<unknown> | unknown;
+    if (
+      pending !== null &&
+      (typeof pending === 'object' || typeof pending === 'function') &&
+      typeof (pending as PromiseLike<unknown>).then === 'function'
+    ) {
+      void (pending as Promise<unknown>).then(undefined, (err) => reportError(source, err));
+    }
   } catch (err) {
     reportError(source, err);
   }

@@ -258,13 +258,20 @@ export function extractLog(args: unknown[]): {
   const [first, second] = args;
   if (isPlainObject(first)) {
     const context = boundContext(first);
-    const message = typeof second === 'string' ? interpolate(second, args.slice(2)) : null;
+    const message = typeof second === 'string' ? formatLogMessage(second, args, 2) : null;
     return { message, context };
   }
   return {
-    message: typeof first === 'string' ? interpolate(first, args.slice(1)) : null,
+    message: typeof first === 'string' ? formatLogMessage(first, args, 1) : null,
     context: null,
   };
+}
+
+/** Interpolate `template` with the arguments after `start`, skipping the slice when there is
+ *  no placeholder to fill (kept out of {@link extractLog} so its hot path stays small). */
+function formatLogMessage(template: string, args: unknown[], start: number): string {
+  if (args.length <= start || !template.includes('%')) return template;
+  return interpolate(template, args.slice(start));
 }
 
 /**

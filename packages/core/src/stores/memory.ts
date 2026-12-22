@@ -86,6 +86,18 @@ export class InMemoryTelescopeStore implements TelescopeStore {
     return this.byId.get(id) ?? null;
   }
 
+  async getMany(ids: string[]): Promise<Entry[]> {
+    const seen = new Set<string>();
+    const found: Entry[] = [];
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const entry = this.byId.get(id);
+      if (entry !== undefined) found.push(entry);
+    }
+    return found;
+  }
+
   async list(query: EntryQuery = {}): Promise<Entry[]> {
     const search = query.search?.toLowerCase();
     const traceIds = query.traceIds === undefined ? null : new Set(query.traceIds);

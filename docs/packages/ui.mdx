@@ -79,7 +79,7 @@ exist until the core is running.
 | `GET <path>/api/entries`           | List (filterable, capped). Compact `EntrySummary` rows.     |
 | `GET <path>/api/entries/:id`       | One entry with full `content`, or 404.                      |
 | `GET <path>/api/trace/:traceId`    | Every entry on a trace.                                     |
-| `GET <path>/api/stats`             | `{ count, topFamilies, topTags }`.                          |
+| `GET <path>/api/stats`             | `{ count, topFamilies, topTags }`. Takes `filter[limit]` / `filter[type]`. |
 | `GET <path>/api/retention`         | How long data survives here — see [Retention](#retention).  |
 | `GET <path>/api/meta`              | What this install can do — see [Capability discovery](#capability-discovery). |
 | `GET <path>/api/stream` *(if `stream` enabled)* | SSE live-tail of newly recorded entries.       |
@@ -96,7 +96,7 @@ exist until the core is running.
 | `GET <path>/api/schedules/live`    | Registered schedules + computed next-run, joined with last-run — see [Live Schedules](/docs/telescope/packages/watchers#live-schedules--registering-what-exists-not-just-what-ran). |
 | `GET/POST <path>/api/queues/live*` *(if `queue-manager` watcher enabled)* | Live queue list/inspect/retry/enqueue — see [Live Queue Manager](/docs/telescope/packages/watchers#live-queue-manager). |
 
-See the [dashboard tour](/docs/telescope/dashboard) for the full API shape and query parameters.
+Endpoint options use the [`@adonis-agora/filter`](/docs/filter) style `filter[...]`; the legacy flat params are deprecated and removed next iteration. See the [dashboard tour](/docs/telescope/dashboard) for the full API shape and query parameters.
 
 ### Capability discovery
 
@@ -174,8 +174,9 @@ curl -X POST http://localhost:3333/telescope/api/exceptions/01JX.../diagnose
 ```
 
 Diagnoses are cached per exception family, so asking twice about the same error costs one model
-call — `cached: true` tells you which answer you got. Append `?force=true` to spend a fresh call
-anyway, which is what the console's re-run control does after you have changed the code.
+call — `cached: true` tells you which answer you got. Append `?filter[force]=true` (legacy flat
+`?force=true` still accepted, deprecated) to spend a fresh call anyway, which is what the console's
+re-run control does after you have changed the code.
 
 The endpoint answers `404` when AI diagnosis isn't configured for this dashboard or the id isn't
 an exception (server or browser-reported), and `502` when the model call failed or ran past its

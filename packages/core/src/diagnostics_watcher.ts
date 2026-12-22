@@ -152,7 +152,8 @@ export class DiagnosticsWatcher {
       if (!isDiagnosticEvent(msg)) return;
       // Mute high-frequency channels the host opted out of. The event still
       // published on its diagnostics channel — only its Telescope entry is dropped.
-      if (this.excluded.has(`${msg.lib}:${msg.event}`)) return;
+      // Build the key only when there is something to exclude: the default set is empty.
+      if (this.excluded.size > 0 && this.excluded.has(`${msg.lib}:${msg.event}`)) return;
       // Skip keys a lib-specific watcher already records as a typed entry, so an
       // event is never recorded twice. Checked at RECORD time (not subscribe time)
       // so claiming stays order-independent — see isDiagnosticClaimed's contract.

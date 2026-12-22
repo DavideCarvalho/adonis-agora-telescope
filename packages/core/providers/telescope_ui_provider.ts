@@ -61,6 +61,7 @@ import type { ExtensionActionAudit } from '../src/ui/extension_api.js';
 import { appsOfTags } from '../src/ui/fleet_api.js';
 import { enforceGuardDecision } from '../src/ui/guard.js';
 import type { SseSink, UiHttpContext, UiResponse } from '../src/ui/http.js';
+import { EndpointQuery } from '../src/ui/query_options.js';
 import {
   consoleTenantScope,
   describeTenantScope,
@@ -531,8 +532,9 @@ export default class TelescopeUiProvider {
       .as('telescope_ui.replay');
 
     // AI exception diagnosis (additive): re-diagnose (or serve the cached diagnosis for) an
-    // exception/client_exception entry. A `force=true` query string bypasses the cache. Mirrors the
-    // NestJS sibling's `POST telescope/api/exceptions/:id/diagnose` route + response shape.
+    // exception/client_exception entry. `filter[force]=true` (or the deprecated flat `force=true`)
+    // bypasses the cache. Mirrors the NestJS sibling's `POST telescope/api/exceptions/:id/diagnose`
+    // route + response shape.
     router
       .post(`${apiBase}/exceptions/:id/diagnose`, async (ctx: GuardedContext) => {
         const a = await gate(ctx);
@@ -540,7 +542,15 @@ export default class TelescopeUiProvider {
         if (a.federated) return notForFederated(ctx, a.federated, 'AI diagnosis');
         // A diagnosis spends AI tokens and writes a cached result: a change, gated like one.
         if (viewerLacks(ctx, CONSOLE_COMMAND_CAPABILITIES.write)) return;
-        const force = String(ctx.request.qs().force ?? '') === 'true';
+        let query: EndpointQuery;
+        try {
+          query = new EndpointQuery(ctx.request.qs(), { force: 'boolean' });
+        } catch (err) {
+          return ctx.response.status(400).send({
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        const force = query.boolean('force') === true;
         return a.diagnosisApi.diagnose(ctx, String(ctx.params.id), force);
       })
       .as('telescope_ui.diagnose');

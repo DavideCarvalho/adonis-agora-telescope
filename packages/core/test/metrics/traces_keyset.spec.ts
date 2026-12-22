@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { Emitter } from '@adonisjs/core/events';
 import { Logger } from '@adonisjs/core/logger';
 import { Database } from '@adonisjs/lucid/database';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MetricsService } from '../../src/metrics/metrics_service.js';
 import type { TelescopeStore, TraceIdRow } from '../../src/store.js';
 import { type LucidDatabaseLike, LucidTelescopeStore } from '../../src/stores/lucid.js';
@@ -266,6 +266,100 @@ for (const target of targets.filter((t) => t.name !== 'memory')) {
     });
   });
 }
+
+describe('traces list hydrates only the request labels it needs (sqlite)', () => {
+  it('matches the projection path across newer requests without a url or user', async () => {
+    const harness = await makeHarness();
+    try {
+      const store = new LucidTelescopeStore(harness.lucid, { autoCreateTable: true });
+      const at = (s: number) => new Date(T0 + s * 1_000);
+      // trace a: newest request has a url but no user; an older one carries the user.
+      await store.record({
+        type: 'request',
+        content: { method: 'GET', url: '/new' },
+        traceId: 'a',
+        durationMs: 10,
+        tags: ['app:a'],
+        createdAt: at(4),
+      });
+      await store.record({
+        type: 'request',
+        content: { method: 'POST', url: '/old', user: { email: 'old@x' } },
+        traceId: 'a',
+        durationMs: 20,
+        tags: ['app:a'],
+        createdAt: at(3),
+      });
+      // trace b: newest request has a user but no url; an older one carries the url.
+      await store.record({
+        type: 'request',
+        content: { method: 'POST', user: { id: 'u-2' }, status: 201 },
+        traceId: 'b',
+        durationMs: 5,
+        tags: ['app:b'],
+        createdAt: at(6),
+      });
+      await store.record({
+        type: 'request',
+        content: { url: '/saved' },
+        traceId: 'b',
+        durationMs: 7,
+        tags: ['app:b'],
+        createdAt: at(5),
+      });
+      // trace c: queries only.
+      await store.record({
+        type: 'query',
+        content: { sql: 'select 1' },
+        traceId: 'c',
+        durationMs: 2,
+        tags: ['app:a'],
+        createdAt: at(7),
+      });
+      await store.flush();
+
+      const list = vi.spyOn(store, 'list');
+      const getMany = vi.spyOn(store, 'getMany');
+      const fast = await new MetricsService(store).getTracesSlice({ offset: 0, size: 10 });
+      expect(getMany).toHaveBeenCalled();
+      expect(list.mock.calls.some(([query]) => query?.omitContent === true)).toBe(true);
+      expect(list.mock.calls.some(([query]) => query?.contentFields !== undefined)).toBe(false);
+
+      const legacy: TelescopeStore = {
+        record: (input) => store.record(input),
+        get: (id) => store.get(id),
+        list: (query) => store.list(query),
+        count: () => store.count(),
+        prune: (olderThan, keepLast) => store.prune(olderThan, keepLast),
+        clear: () => store.clear(),
+      };
+      const slow = await new MetricsService(legacy).getTracesSlice({ offset: 0, size: 10 });
+      const byId = (rows: { traceId: string }[]) =>
+        [...rows].sort((a, b) => a.traceId.localeCompare(b.traceId));
+      expect(byId(fast.rows)).toEqual(byId(slow.rows));
+      const summaries = new Map(fast.rows.map((row) => [row.traceId, row]));
+      expect(summaries.get('a')).toMatchObject({ rootLabel: 'GET /new', userLabel: 'old@x' });
+      expect(summaries.get('b')).toMatchObject({ rootLabel: '/saved', userLabel: 'u-2' });
+      expect(summaries.get('c')).toMatchObject({ types: ['query'] });
+
+      const scoped = scopedStore(store, null, ['app:a']);
+      const scopedFast = await new MetricsService(scoped).getTracesSlice({
+        offset: 0,
+        size: 10,
+      });
+      const scopedSlow = await new MetricsService(
+        scopedStore(legacy, null, ['app:a']),
+      ).getTracesSlice({ offset: 0, size: 10 });
+      expect(scopedFast.rows).toEqual(scopedSlow.rows);
+      const hidden = (await store.list({ type: 'request', size: 100 })).find((e) =>
+        e.tags.includes('app:b'),
+      )!;
+      expect(await scoped.getMany!([hidden.id])).toEqual([]);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+});
 
 describe('traces list while traces keep arriving (sqlite)', () => {
   it('does not show again a trace that became active after its page was read', async () => {

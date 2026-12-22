@@ -1,5 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { TelescopeClient } from '../client/telescope-client.js';
 import type { ArchitectureWindow, EntriesQuery, EntrySummary } from '../client/types.js';
 
@@ -54,23 +62,28 @@ export function useTelescopeQuery<T>(
     retry: false,
   });
 
+  // `refetch` is bound once by the query observer, so keying `reload` on it keeps the
+  // callback (and effects that depend on it) stable across renders. Keying on the
+  // query result object changed `reload` every render.
+  const { refetch } = query;
   const reload = useCallback(() => {
-    void query.refetch();
-  }, [query]);
-
-  return {
-    // `data` stays defined across a refetch, so a panel keeps its rows on screen
-    // while newer ones load instead of blinking back to a skeleton.
-    data: query.data ?? null,
-    loading: query.isPending,
-    error:
+    void refetch();
+  }, [refetch]);
+  const data = query.data ?? null;
+  const loading = query.isPending;
+  const error = useMemo(
+    () =>
       query.error instanceof Error
         ? query.error
         : query.error
           ? new Error(String(query.error))
           : null,
-    reload,
-  };
+    [query.error],
+  );
+
+  // `data` stays defined across a refetch, so a panel keeps its rows on screen
+  // while newer ones load instead of blinking back to a skeleton.
+  return useMemo(() => ({ data, loading, error, reload }), [data, loading, error, reload]);
 }
 
 const queryKey = (q: EntriesQuery) =>
@@ -332,6 +345,14 @@ export function useLiveTail(enabled: boolean, cap = 100) {
     // entries table for each of them. Arrival order is kept (newest-first), as is the cap.
     let buffered: EntrySummary[] = [];
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    // Track the live state locally so each streamed frame does not dispatch a state
+    // update when the status is already 'live'.
+    let announcedLive = false;
+    const markLive = () => {
+      if (announcedLive) return;
+      announcedLive = true;
+      setStatus('live');
+    };
     const flush = () => {
       flushTimer = null;
       const arrived = buffered;
@@ -339,16 +360,19 @@ export function useLiveTail(enabled: boolean, cap = 100) {
       if (arrived.length === 0) return;
       setEntries((prev) => [...arrived, ...prev].slice(0, cap));
     };
-    source.addEventListener('open', () => setStatus('live'));
+    source.addEventListener('open', markLive);
     source.addEventListener('entry', (event) => {
       const summary = parseEntryFrame(event.data);
       if (summary === null) return;
-      setStatus('live');
+      markLive();
       buffered.unshift(summary);
       if (buffered.length > cap) buffered.length = cap;
       flushTimer ??= setTimeout(flush, LIVE_TAIL_FLUSH_MS);
     });
-    source.onerror = () => setStatus('error');
+    source.onerror = () => {
+      announcedLive = false;
+      setStatus('error');
+    };
 
     return () => {
       source.close();

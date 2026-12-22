@@ -92,7 +92,16 @@ const ASSET_EXTENSIONS =
  * Anything left is `api`.
  */
 export function classifyRequest(request: RequestLike, responseContentType?: string): RequestKind {
-  const url = stripQuery(String(request.url()));
+  return classifyRequestUrl(String(request.url()), request, responseContentType);
+}
+
+/** {@link classifyRequest} for a url the caller already read (avoids a second `request.url()`). */
+function classifyRequestUrl(
+  rawUrl: string,
+  request: RequestLike,
+  responseContentType?: string,
+): RequestKind {
+  const url = stripQuery(rawUrl);
   if (ASSET_EXTENSIONS.test(url)) return 'asset';
 
   // An Inertia visit sets this and asks for JSON, but it is a screen navigation.
@@ -313,11 +322,14 @@ function contentLengthOf(request: RequestLike): number | undefined {
  */
 function matchesContentType(contentType: string, patterns: (string | RegExp)[]): boolean {
   const lower = contentType.toLowerCase();
-  return patterns.some((pattern) =>
-    typeof pattern === 'string'
-      ? lower.startsWith(pattern.toLowerCase())
-      : pattern.test(contentType),
-  );
+  for (const pattern of patterns) {
+    if (typeof pattern === 'string') {
+      if (lower.startsWith(pattern.toLowerCase())) return true;
+    } else if (pattern.test(contentType)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -342,12 +354,13 @@ function estimateBodyBytes(body: unknown, contentLength: number | undefined): nu
  * unchanged when every gate passes, or a marker string when a gate trips.
  */
 function gateRequestBody(request: RequestLike, capture: ResolvedRequestCapture): unknown {
-  const body = request.body?.() ?? null;
   const contentType = headerString(request, 'content-type');
-
+  // Check the content-type gate BEFORE reading the body: a multipart upload or a
+  // binary stream is never parsed just to be replaced by the skip marker.
   if (contentType !== undefined && matchesContentType(contentType, capture.skipBodyContentTypes)) {
     return `[Skipped: ${contentType}]`;
   }
+  const body = request.body?.() ?? null;
   if (capture.maxBodyBytes !== false) {
     const bytes = estimateBodyBytes(body, contentLengthOf(request));
     if (bytes !== undefined && bytes > capture.maxBodyBytes) {
@@ -442,19 +455,21 @@ interface AppliedEnrichment {
  * strings, trimmed to {@link MAX_ENRICHMENT_TAG_LENGTH}, and capped at
  * {@link MAX_ENRICHMENT_TAGS}.
  */
+const NO_TAGS: string[] = [];
+
 function runEnrichment(
   enrich: RequestEnrichment | undefined,
   ctx: HttpContextLike,
 ): AppliedEnrichment {
-  if (enrich === undefined) return { tags: [] };
+  if (enrich === undefined) return { tags: NO_TAGS };
 
   let result: RequestEnrichmentResult | undefined;
   try {
     result = enrich(ctx);
   } catch {
-    return { tags: [] };
+    return { tags: NO_TAGS };
   }
-  if (result === null || typeof result !== 'object') return { tags: [] };
+  if (result === null || typeof result !== 'object') return { tags: NO_TAGS };
 
   const tags = Array.isArray(result.tags)
     ? result.tags
@@ -490,7 +505,8 @@ export async function recordRequest(
   options: RecordRequestOptions = {},
 ): Promise<Entry<RequestEntryContent>> {
   const method = String(ctx.request.method()).toUpperCase();
-  const url = stripQuery(ctx.request.url());
+  const rawUrl = ctx.request.url();
+  const url = stripQuery(rawUrl);
   const status = resolveResponseStatus(ctx.response);
   const durationMs = options.durationMs ?? Math.max(0, Date.now() - startedAt);
   const enrichment = runEnrichment(options.enrich, ctx);
@@ -502,7 +518,7 @@ export async function recordRequest(
       : enrichment.user !== undefined
         ? enrichment.user
         : resolveRequestUser(ctx);
-  const kind = classifyRequest(ctx.request, responseContentType(ctx));
+  const kind = classifyRequestUrl(rawUrl, ctx.request, responseContentType(ctx));
 
   // Body capture (gated). Only when the caller opted in AND the request exposes a
   // body accessor. The gate runs HERE — before the store's synchronous redaction
@@ -530,13 +546,7 @@ export async function recordRequest(
     },
     durationMs,
     origin: 'http',
-    tags: [
-      `method:${method}`,
-      `kind:${kind}`,
-      ...(status !== null ? [`status:${status}`] : []),
-      ...(user?.id ? [`user:${user.id}`] : []),
-      ...enrichment.tags,
-    ],
+    tags: buildRequestTags(method, kind, status, user, enrichment.tags),
     ...(options.traceId !== undefined ? { traceId: options.traceId } : {}),
   };
 
@@ -544,6 +554,21 @@ export async function recordRequest(
   // Backfill the content trace id from whatever the store resolved (context).
   recorded.content.traceId = recorded.traceId;
   return recorded;
+}
+
+/** The request entry's tags, built with pushes (no intermediate arrays from spreads). */
+function buildRequestTags(
+  method: string,
+  kind: RequestKind,
+  status: number | null,
+  user: { id: string; email?: string } | null,
+  extra: string[],
+): string[] {
+  const tags = [`method:${method}`, `kind:${kind}`];
+  if (status !== null) tags.push(`status:${status}`);
+  if (user?.id) tags.push(`user:${user.id}`);
+  for (const tag of extra) tags.push(tag);
+  return tags;
 }
 
 /** The response's content-type, when the host exposes a header accessor. */

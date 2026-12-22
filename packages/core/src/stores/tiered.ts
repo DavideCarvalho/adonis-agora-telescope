@@ -170,7 +170,7 @@ export class TieredTelescopeStore implements TelescopeStore {
     const [hot, cold] = await Promise.all([
       this.hot.listTraceIds
         ? this.hot.listTraceIds({ ...window, size: need, page: 1 })
-        : traceIdsFromList(await this.hot.list(window), need),
+        : traceIdsFromList(await this.hot.list({ ...window, omitContent: true }), need),
       this.coldRead('listTraceIds', () => this.cold.topTraceIds(window, need), []),
     ]);
     const lastAt = new Map<string, number>();
@@ -306,6 +306,7 @@ export class TieredTelescopeStore implements TelescopeStore {
     const rows = await this.hot.list({
       after: query.after,
       before: new Date(query.before.getTime() + 1),
+      omitContent: true,
       ...(query.type !== undefined ? { type: query.type } : {}),
     });
     const tally = new Map<string, BucketCountRow>();

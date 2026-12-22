@@ -111,6 +111,26 @@ describe('LucidTelescopeStore writes', () => {
     expect(await store.count()).toBe(2);
   });
 
+  it('resolves a retried batch containing duplicates in one lookup and one INSERT', async () => {
+    const store = new LucidTelescopeStore(harness.lucid, { autoCreateTable: true });
+    await store.record({ id: 'app:dup', type: 'log', content: { n: 1 } });
+    const statements = captureQueries(harness);
+
+    const entries = await Promise.all([
+      store.record({ id: 'app:dup', type: 'log', content: { n: 1 } }),
+      store.record({ id: 'app:new', type: 'log', content: { n: 2 } }),
+    ]);
+
+    // The batch INSERT collides, then one id lookup + one INSERT of the remaining rows.
+    const inserts = statements.filter((sql) => /^insert/i.test(sql));
+    const selects = statements.filter((sql) => /^select/i.test(sql));
+    expect(entries.map((entry) => entry.id)).toEqual(['app:dup', 'app:new']);
+    expect(entries[0]?.content).toEqual({ n: 1 });
+    expect(inserts).toHaveLength(2);
+    expect(selects).toHaveLength(1);
+    expect(await store.count()).toBe(2);
+  });
+
   it('drops and counts entries once the write buffer is full, instead of queueing them', async () => {
     const stalled: LucidDatabaseLike = {
       from: (table) => harness.lucid.from(table),

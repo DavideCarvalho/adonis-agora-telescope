@@ -29,14 +29,19 @@ export interface ExceptionFamilyParts {
  */
 function topStackFrame(stack: string | null): string {
   if (stack === null) return '';
-  for (const rawLine of stack.split('\n')) {
-    const line = rawLine.trim();
+  let start = 0;
+  while (start <= stack.length) {
+    const newline = stack.indexOf('\n', start);
+    const end = newline === -1 ? stack.length : newline;
+    const line = stack.slice(start, end).trim();
     // The first line is usually the `Error: message` header (no `at `). Frame
     // lines start with `at ` in V8; browsers vary, so also accept an `@`-form
     // (Firefox/Safari: `fn@url:line:col`). Take the first that looks like a frame.
     if (line.startsWith('at ') || line.includes('@')) {
       return line;
     }
+    if (newline === -1) break;
+    start = newline + 1;
   }
   return '';
 }

@@ -48,8 +48,10 @@ function createDriver(): OriginScopeDriver {
     run<T>(scope: OriginScope, fn: () => T): T {
       // Merge over the enclosing scope rather than replacing it: a heartbeat probe
       // inside the scheduler's tick must stay `origin: 'schedule'` AND become a
-      // heartbeat, not lose the origin on the way in.
-      const merged: OriginScope = { ...storage.getStore(), ...scope };
+      // heartbeat, not lose the origin on the way in. With no enclosing scope (the
+      // common case) the given scope is already the merged one — no copy needed.
+      const enclosing = storage.getStore();
+      const merged: OriginScope = enclosing === undefined ? scope : { ...enclosing, ...scope };
       return storage.run(merged, fn);
     },
     current: () => storage.getStore(),

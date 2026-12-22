@@ -1,3 +1,4 @@
+import { InvalidColumnFilterError } from '@adonis-agora/filter';
 import { controlPlaneHosts } from '../architecture/hosts.js';
 import { readArchitecture } from '../architecture/view.js';
 import { summarizeChecks } from '../fleet/checks.js';
@@ -6,6 +7,7 @@ import { getTelescopeRuntime } from '../registry.js';
 import type { TelescopeStore } from '../store.js';
 import { appOfTag } from './app_scope.js';
 import type { UiHttpContext } from './http.js';
+import { EndpointQuery } from './query_options.js';
 
 /** The windows the Architecture page reads calls over. */
 const ARCHITECTURE_WINDOWS: Record<string, number> = {
@@ -53,8 +55,8 @@ export class FleetApi {
 
   /**
    * `GET <path>/api/architecture`: the apps and what links them (calls in the last `window`,
-   * grants and catalogs from authkit when it runs here). Shared infrastructure, like the fleet:
-   * hidden from a viewer limited to some organizations.
+   * grants and catalogs from authkit when it runs here). Option: `filter[window]=1h|6h|24h`.
+   * Shared infrastructure, like the fleet: hidden from a viewer limited to some organizations.
    */
   async architecture(
     ctx: UiHttpContext,
@@ -66,7 +68,16 @@ export class FleetApi {
         error: 'The architecture is shared by every organization: it needs access to all of them.',
       });
     }
-    const raw = ctx.request.qs().window;
+    let query: EndpointQuery;
+    try {
+      query = new EndpointQuery(ctx.request.qs(), { window: 'string' });
+    } catch (err) {
+      if (err instanceof InvalidColumnFilterError) {
+        return ctx.response.status(400).send({ error: err.message });
+      }
+      throw err;
+    }
+    const raw = query.raw('window');
     const windowMs = ARCHITECTURE_WINDOWS[typeof raw === 'string' ? raw : '1h'];
     if (windowMs === undefined) {
       return ctx.response.status(400).send({ error: '`window` must be 1h, 6h or 24h.' });

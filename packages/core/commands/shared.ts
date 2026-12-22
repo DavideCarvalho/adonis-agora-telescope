@@ -270,6 +270,18 @@ export abstract class WindowCommand extends TelescopeCommand {
   }
 }
 
+/**
+ * Wrap endpoint query options in the `@adonis-agora/filter` wire shape (`{ filter: { ... } }`),
+ * dropping undefined values. Every non-list JSON API endpoint reads its options from there.
+ */
+export function endpointFilter(options: Record<string, unknown>): Record<string, unknown> {
+  const filter: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(options)) {
+    if (value !== undefined) filter[key] = value;
+  }
+  return Object.keys(filter).length > 0 ? { filter } : {};
+}
+
 /** A `--since`/`--until` value: a duration ago (`15m`, `2h`) or an instant (ISO-8601). */
 export function instantFlag(value: string, name: string): string {
   if (/^\d+(ms|s|m|h|d)$/.test(value.trim())) {

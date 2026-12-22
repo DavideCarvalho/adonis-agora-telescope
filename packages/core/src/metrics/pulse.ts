@@ -1,11 +1,14 @@
 import { type Entry, EntryType, EXCEPTION_ENTRY_TYPES, isExceptionType } from '../entry.js';
-import type { DurationRow, TelescopeStore, TraceRepeatRow } from '../store.js';
+import type { DurationRow, RequestPulseFact, TelescopeStore, TraceRepeatRow } from '../store.js';
 import {
+  addStatusCode,
   type CacheStats,
+  computeCache,
+  computeExceptions,
+  computeLatency,
   type LatencyStats,
   percentile,
   type StatusBreakdown,
-  summarizeStats,
 } from './stats.js';
 import {
   bucketTimeseries,
@@ -253,6 +256,18 @@ function userFromTags(tags: string[]): string | null {
   return null;
 }
 
+/** The request fields Pulse's request cards read, from a full entry (the scan path). */
+function requestFactOf(entry: Entry): RequestPulseFact {
+  const record = asRecord(entry.content);
+  return {
+    durationMs: typeof entry.durationMs === 'number' ? entry.durationMs : null,
+    familyHash: entry.familyHash,
+    route: routeKey(entry),
+    status: record !== null && typeof record.status === 'number' ? record.status : null,
+    user: userFromTags(entry.tags),
+  };
+}
+
 /** Rank per-family durations into hotspots by p99, gated by min-count (+ optional slow-ms). */
 function toHotspots(
   durationsByFamily: Map<string, number[]>,
@@ -312,8 +327,8 @@ interface PulseInputs {
   /** Entries in the window. */
   total: number;
   overTime: TimeseriesReport;
-  /** Request entries; their content needs `method`, `url` and `status` only. */
-  requests: Entry[];
+  /** Request facts (route, status, user, duration only — see {@link RequestPulseFact}). */
+  requests: RequestPulseFact[];
   /** Cache entries; their content needs `operation` and `key` only. */
   cache: Entry[];
   /** Exception entries (server and client); their content needs `name` and `message` only. */
@@ -345,7 +360,7 @@ function inputsFromEntries(
   truncated: boolean,
 ): PulseInputs {
   const counts: Record<string, number> = {};
-  const requests: Entry[] = [];
+  const requests: RequestPulseFact[] = [];
   const cache: Entry[] = [];
   const exceptions: Entry[] = [];
   const httpClient: Entry[] = [];
@@ -353,11 +368,13 @@ function inputsFromEntries(
   const durableSteps: DurationRow[] = [];
   const timed: Entry[] = [];
   const repeats = new Map<string, TraceRepeatRow>();
+  const wantSlowest = options.cards.has('slowest');
+  const wantRepeats = options.cards.has('nPlusOne');
 
   for (const entry of entries) {
     counts[entry.type] = (counts[entry.type] ?? 0) + 1;
-    if (typeof entry.durationMs === 'number') timed.push(entry);
-    if (entry.type === EntryType.Request) requests.push(entry);
+    if (wantSlowest && typeof entry.durationMs === 'number') timed.push(entry);
+    if (entry.type === EntryType.Request) requests.push(requestFactOf(entry));
     else if (entry.type === EntryType.HttpClient) httpClient.push(entry);
     else if (entry.type === EntryType.Job) jobs.push(entry);
     else if (
@@ -372,7 +389,12 @@ function inputsFromEntries(
     // the alert poller was already paging on it.
     else if (isExceptionType(entry.type)) exceptions.push(entry);
 
-    if (entry.type === EntryType.Query && entry.traceId !== null && entry.familyHash !== null) {
+    if (
+      wantRepeats &&
+      entry.type === EntryType.Query &&
+      entry.traceId !== null &&
+      entry.familyHash !== null
+    ) {
       const key = `${entry.traceId}\u0000${entry.familyHash}`;
       const createdAt = entry.createdAt.getTime();
       const duration = typeof entry.durationMs === 'number' ? entry.durationMs : 0;
@@ -569,22 +591,27 @@ function draftPulse(
   const enabled = (card: PulseCardName): boolean => options.cards.has(card);
   const windowMs = Math.max(0, windowEnd.getTime() - windowStart.getTime());
 
+  const wantSlowRoutes = enabled('slowRoutes');
+  const wantLoadByUser = enabled('loadByUser');
   const routeDurations = new Map<string, number[]>();
   const userLoad = new Map<string, { count: number; totalDurationMs: number }>();
-  for (const entry of inputs.requests) {
-    const route = routeKey(entry);
-    if (route !== null && typeof entry.durationMs === 'number') {
-      pushDuration(routeDurations, route, entry.durationMs);
+  for (const request of inputs.requests) {
+    if (wantSlowRoutes) {
+      if (request.route !== null && request.durationMs !== null) {
+        pushDuration(routeDurations, request.route, request.durationMs);
+      }
     }
-    const user = userFromTags(entry.tags);
-    if (user !== null) {
-      const duration = typeof entry.durationMs === 'number' ? entry.durationMs : 0;
-      const existing = userLoad.get(user);
-      if (existing) {
-        existing.count += 1;
-        existing.totalDurationMs += duration;
-      } else {
-        userLoad.set(user, { count: 1, totalDurationMs: duration });
+    if (wantLoadByUser) {
+      const user = request.user;
+      if (user !== null) {
+        const duration = request.durationMs ?? 0;
+        const existing = userLoad.get(user);
+        if (existing) {
+          existing.count += 1;
+          existing.totalDurationMs += duration;
+        } else {
+          userLoad.set(user, { count: 1, totalDurationMs: duration });
+        }
       }
     }
   }
@@ -601,61 +628,40 @@ function draftPulse(
       }
     : { total: 0, perMinute: 0, overTime: inputs.overTime };
 
-  // Request health — reuse summarizeStats for status + latency.
+  // Request health — the same status + latency aggregates summarizeStats uses,
+  // without its overTime bucket pass (Pulse already has inputs.overTime).
   let requests = emptyRequestHealth();
   if (enabled('requests')) {
-    const stats = summarizeStats({
-      entries: inputs.requests,
-      type: EntryType.Request,
-      windowStart,
-      windowEnd,
-      windowMs,
-      buckets: options.buckets,
-      slowMs: options.slowMs,
-      truncated,
-    });
-    const status = stats.status ?? emptyRequestHealth().status;
+    const status: StatusBreakdown = { '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0, other: 0 };
+    for (const request of inputs.requests) addStatusCode(status, request.status);
+    const latency = computeLatency(inputs.requests, options.slowMs);
     const failed = status['4xx'] + status['5xx'];
     const total = inputs.requests.length;
     requests = {
       total,
       errorRate: total > 0 ? failed / total : 0,
       status,
-      ...(stats.latency !== undefined ? { latency: stats.latency } : {}),
+      ...(latency !== undefined ? { latency } : {}),
     };
   }
 
   // Cache hit ratio — reuse summarizeStats' cache aggregate.
   let cache: CacheStats | undefined;
   if (enabled('cache') && inputs.cache.length > 0) {
-    const stats = summarizeStats({
-      entries: inputs.cache,
-      type: EntryType.Cache,
-      windowStart,
-      windowEnd,
-      windowMs,
-      buckets: options.buckets,
-      slowMs: options.slowMs,
-      truncated,
-    });
-    cache = stats.cache;
+    cache = computeCache(inputs.cache, 8);
   }
 
   // Top exceptions — reuse summarizeStats' exception grouping.
   let topExceptions: PulseExceptionGroup[] = [];
   if (enabled('exceptions') && inputs.exceptions.length > 0) {
-    const stats = summarizeStats({
-      entries: inputs.exceptions,
-      type: EntryType.Exception,
+    const groups = computeExceptions(
+      inputs.exceptions,
       windowStart,
       windowEnd,
-      windowMs,
-      buckets: options.buckets,
-      slowMs: options.slowMs,
-      truncated,
-      topExceptions: options.topN,
-    });
-    topExceptions = (stats.exceptions ?? []).map((group) => ({
+      options.buckets,
+      options.topN,
+    );
+    topExceptions = groups.map((group) => ({
       key: group.key,
       type: group.type,
       class: group.class,
@@ -924,7 +930,7 @@ export class PulseService {
               minCount: options.nPlusOneThreshold,
             })
           : Promise.resolve([] as TraceRepeatRow[]),
-        needsRequests ? listOf(EntryType.Request, ['method', 'url', 'status']) : none,
+        needsRequests ? this.readRequestFacts(store, window, listWindow) : Promise.resolve([]),
         cards.has('cache') ? listOf(EntryType.Cache, ['operation', 'key']) : none,
         cards.has('exceptions')
           ? Promise.all(EXCEPTION_ENTRY_TYPES.map((type) => listOf(type, ['name', 'message'])))
@@ -942,7 +948,7 @@ export class PulseService {
       counts[row.type] = (counts[row.type] ?? 0) + row.count;
       total += row.count;
     }
-    const lists = [requests, cache, httpClient, jobs, ...exceptions];
+    const lists = [cache, httpClient, jobs, ...exceptions];
     return {
       counts,
       total,
@@ -955,8 +961,32 @@ export class PulseService {
       durableSteps: durableSteps.rows,
       slowest,
       repeats,
-      truncated: lists.some((list) => list.length >= this.scanCap) || durableSteps.truncated,
+      truncated:
+        requests.length >= this.scanCap ||
+        lists.some((list) => list.length >= this.scanCap) ||
+        durableSteps.truncated,
     };
+  }
+
+  /**
+   * The window's request facts: the store's compact read when it has one, else the request
+   * entries with only the content fields the cards read (`method`, `url`, `status`).
+   */
+  private async readRequestFacts(
+    store: TelescopeStore,
+    window: { after: Date; before: Date },
+    listWindow: { after: Date; before: Date },
+  ): Promise<RequestPulseFact[]> {
+    if (typeof store.listRequestFacts === 'function') {
+      return store.listRequestFacts({ ...window, limit: this.scanCap });
+    }
+    const entries = await store.list({
+      ...listWindow,
+      type: EntryType.Request,
+      size: this.scanCap,
+      contentFields: ['method', 'url', 'status'],
+    });
+    return entries.map(requestFactOf);
   }
 
   /**
@@ -1054,8 +1084,13 @@ export class PulseService {
   private async withContentById(entries: Entry[]): Promise<Map<string, Entry>> {
     const ids = new Set<string>();
     for (const entry of entries) if (entry.content === null) ids.add(entry.id);
-    const found = await Promise.all([...ids].map((id) => this.store.get(id)));
+    if (ids.size === 0) return new Map();
     const byId = new Map<string, Entry>();
+    if (typeof this.store.getMany === 'function') {
+      for (const entry of await this.store.getMany([...ids])) byId.set(entry.id, entry);
+      return byId;
+    }
+    const found = await Promise.all([...ids].map((id) => this.store.get(id)));
     for (const entry of found) if (entry !== null) byId.set(entry.id, entry);
     return byId;
   }

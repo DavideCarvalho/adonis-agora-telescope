@@ -194,66 +194,77 @@ function WaterfallView({
   const apps = useApps().data;
   return (
     <AsyncBlock state={state} empty="No spans in this trace." skeletonRows={6}>
-      {(waterfall) => {
-        const rows = flattenWaterfall(waterfall);
-        const showApps = waterfallShowsApps(waterfall);
-        const note = hiddenSpansNote(waterfall);
-        return (
-          <>
-            <div className="mono mb-3 flex items-center justify-between gap-3 text-[11px] text-faint">
-              <span>total {formatDuration(waterfall.totalDurationMs)}</span>
-              {showApps ? (
-                <span data-testid="waterfall-apps">
-                  across {(waterfall.apps ?? []).map((id) => appLabel(apps, id)).join(' → ')}
-                </span>
-              ) : null}
-              <span>{rows.length} spans</span>
-            </div>
-            {note !== null ? (
-              <p
-                className="mb-3 rounded-md border border-line px-3 py-2 text-xs text-muted-foreground"
-                role="status"
-              >
-                {note}
-              </p>
-            ) : null}
-            <div className={showApps ? 'waterfall waterfall-apps' : 'waterfall'}>
-              {rows.map(({ span, leftPct, widthPct }) => (
-                <div key={span.id} className="wf-row" {...clickable(() => onOpenEntry(span.id))}>
-                  {showApps ? (
-                    <div className="wf-app mono" title={span.app ?? ''}>
-                      {span.app !== undefined ? appLabel(apps, span.app) : '—'}
-                    </div>
-                  ) : null}
-                  <div
-                    className="wf-label mono"
-                    style={{ paddingLeft: span.depth * 14 }}
-                    title={span.label}
-                  >
-                    <span
-                      className="swatch"
-                      style={{ background: typeColor(span.type), borderRadius: 999 }}
-                    />
-                    {span.label}
-                  </div>
-                  <div className="wf-track">
-                    <div
-                      className="wf-bar"
-                      style={{
-                        left: `${leftPct}%`,
-                        width: `${widthPct}%`,
-                        color: typeColor(span.type),
-                      }}
-                    />
-                  </div>
-                  <div className="wf-dur tnum">{formatDuration(span.durationMs)}</div>
-                </div>
-              ))}
-            </div>
-          </>
-        );
-      }}
+      {(waterfall) => <WaterfallBody waterfall={waterfall} apps={apps} onOpenEntry={onOpenEntry} />}
     </AsyncBlock>
+  );
+}
+
+/** The waterfall rows for one trace; geometry is memoized per waterfall object. */
+function WaterfallBody({
+  waterfall,
+  apps,
+  onOpenEntry,
+}: {
+  waterfall: Waterfall;
+  apps: ReturnType<typeof useApps>['data'];
+  onOpenEntry: (id: string) => void;
+}) {
+  const rows = useMemo(() => flattenWaterfall(waterfall), [waterfall]);
+  const showApps = waterfallShowsApps(waterfall);
+  const note = hiddenSpansNote(waterfall);
+  return (
+    <>
+      <div className="mono mb-3 flex items-center justify-between gap-3 text-[11px] text-faint">
+        <span>total {formatDuration(waterfall.totalDurationMs)}</span>
+        {showApps ? (
+          <span data-testid="waterfall-apps">
+            across {(waterfall.apps ?? []).map((id) => appLabel(apps, id)).join(' → ')}
+          </span>
+        ) : null}
+        <span>{rows.length} spans</span>
+      </div>
+      {note !== null ? (
+        <p
+          className="mb-3 rounded-md border border-line px-3 py-2 text-xs text-muted-foreground"
+          role="status"
+        >
+          {note}
+        </p>
+      ) : null}
+      <div className={showApps ? 'waterfall waterfall-apps' : 'waterfall'}>
+        {rows.map(({ span, leftPct, widthPct }) => (
+          <div key={span.id} className="wf-row" {...clickable(() => onOpenEntry(span.id))}>
+            {showApps ? (
+              <div className="wf-app mono" title={span.app ?? ''}>
+                {span.app !== undefined ? appLabel(apps, span.app) : '—'}
+              </div>
+            ) : null}
+            <div
+              className="wf-label mono"
+              style={{ paddingLeft: span.depth * 14 }}
+              title={span.label}
+            >
+              <span
+                className="swatch"
+                style={{ background: typeColor(span.type), borderRadius: 999 }}
+              />
+              {span.label}
+            </div>
+            <div className="wf-track">
+              <div
+                className="wf-bar"
+                style={{
+                  left: `${leftPct}%`,
+                  width: `${widthPct}%`,
+                  color: typeColor(span.type),
+                }}
+              />
+            </div>
+            <div className="wf-dur tnum">{formatDuration(span.durationMs)}</div>
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
 

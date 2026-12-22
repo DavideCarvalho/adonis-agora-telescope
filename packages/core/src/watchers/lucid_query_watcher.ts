@@ -82,7 +82,10 @@ export class QueryIgnoreMatcher {
     if (cached !== undefined) return cached;
     const decision = this.decide(normalizeSql(sql));
     if (sql.length <= MAX_CACHED_SQL_LENGTH) {
-      if (this.decisions.size >= MAX_CACHED_DECISIONS) this.decisions.clear();
+      if (this.decisions.size >= MAX_CACHED_DECISIONS) {
+        const oldest = this.decisions.keys().next().value;
+        if (oldest !== undefined) this.decisions.delete(oldest);
+      }
       this.decisions.set(sql, decision);
     }
     return decision;
@@ -187,6 +190,8 @@ export class LucidQueryWatcher implements Watcher {
   private readonly ignore: QueryIgnoreMatcher;
   private readonly minMs: number;
   private readonly sampleRate: number;
+  /** Resolved options reused for every entry, so the hot path allocates no options object. */
+  private readonly buildOptions: LucidQueryWatcherOptions;
 
   constructor(options: LucidQueryWatcherOptions = {}) {
     this.slowMs = options.slowMs ?? DEFAULT_SLOW_MS;
@@ -198,6 +203,11 @@ export class LucidQueryWatcher implements Watcher {
     this.ignore = new QueryIgnoreMatcher(options.ignore, options.ignoreTables);
     this.minMs = Math.max(0, options.minMs ?? 0);
     this.sampleRate = clampRate(options.sampleRate);
+    this.buildOptions = {
+      slowMs: this.slowMs,
+      captureBindings: this.captureBindings,
+      normalize: this.normalize,
+    };
   }
 
   start(emitter: EmitterLike): void {
@@ -214,19 +224,17 @@ export class LucidQueryWatcher implements Watcher {
   private handle(data: unknown): void {
     if (!isDbQueryEvent(data)) return;
     // An ignored connection is dropped before any work — a telescope query that
-    // hits the store's own DB, a replica used only for the timeline, etc.
-    if (this.ignoreConnections.has(data.connection.toLowerCase())) return;
+    // hits the store's own DB, a replica used only for the timeline, etc. Skip
+    // the lowercase allocation entirely when no connection is ignored (the default).
+    if (
+      this.ignoreConnections.size > 0 &&
+      this.ignoreConnections.has(data.connection.toLowerCase())
+    ) {
+      return;
+    }
     if (this.ignore.ignores(data.sql)) return;
     if (!this.keeps(data)) return;
-    safeRecord(
-      () =>
-        buildQueryEntry(data, {
-          slowMs: this.slowMs,
-          captureBindings: this.captureBindings,
-          normalize: this.normalize,
-        }),
-      'LucidQueryWatcher',
-    );
+    safeRecord(() => buildQueryEntry(data, this.buildOptions), 'LucidQueryWatcher');
   }
 
   /**
@@ -242,7 +250,8 @@ export class LucidQueryWatcher implements Watcher {
       if (durationMs >= this.slowMs) return true;
       if (durationMs < this.minMs) return false;
     }
-    return keepByTrace(currentTraceId(), this.sampleRate);
+    // Default rate is 1: skip the trace lookup when every remaining query is kept.
+    return this.sampleRate >= 1 || keepByTrace(currentTraceId(), this.sampleRate);
   }
 }
 
@@ -275,7 +284,11 @@ export function buildQueryEntry(
     sql: event.sql,
     // Redact bound VALUES by default (they carry PII/secrets) while preserving
     // arity, so the query's shape stays visible without leaking data.
-    bindings: captureBindings ? rawBindings : rawBindings.map(() => REDACTED),
+    bindings: captureBindings
+      ? rawBindings
+      : rawBindings.length === 0
+        ? []
+        : new Array<unknown>(rawBindings.length).fill(REDACTED),
     durationMs,
     connection: event.connection,
     method,
@@ -284,11 +297,9 @@ export function buildQueryEntry(
   };
   const failed = event.error !== undefined && event.error !== null;
   if (failed) content.error = errorMessage(event.error);
-  const tags: string[] = [
-    `connection:${event.connection}`,
-    ...(method ? [`method:${method}`] : []),
-    ...(event.model ? [`model:${event.model}`] : []),
-  ];
+  const tags: string[] = [`connection:${event.connection}`];
+  if (method) tags.push(`method:${method}`);
+  if (event.model) tags.push(`model:${event.model}`);
   if (durationMs !== null && durationMs >= slowMs) tags.push('slow');
   if (failed) tags.push('failed');
 

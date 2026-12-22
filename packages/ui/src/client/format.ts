@@ -15,10 +15,13 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${minutes}m ${rest}s`;
 }
 
+/** Shared formatter: constructing an Intl instance per table cell was pure overhead. */
+const COUNT_FORMAT = new Intl.NumberFormat('en-US');
+
 /** A compact integer with thousands separators: `1234567` → `1,234,567`. */
 export function formatCount(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—';
-  return Math.round(n).toLocaleString('en-US');
+  return COUNT_FORMAT.format(Math.round(n));
 }
 
 /** A percentage from a 0..1 ratio: `0.0473` → `4.7%`. */
@@ -27,12 +30,28 @@ export function formatPercent(ratio: number | null | undefined, digits = 1): str
   return `${(ratio * 100).toFixed(digits)}%`;
 }
 
+/** Shared formatters matching the default `toLocaleTimeString()` / `toLocaleString()`
+ *  options: building a formatter per table cell was pure overhead. */
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
+  hour: 'numeric',
+  minute: 'numeric',
+  second: 'numeric',
+});
+const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: 'numeric',
+  second: 'numeric',
+});
+
 /** Local wall-clock time from an ISO string: `10:04:31`. Empty string on a bad input. */
 export function formatTime(iso: string | null | undefined): string {
   if (!iso) return '';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString();
+  return TIME_FORMAT.format(date);
 }
 
 /** Local date and time from an ISO string (for a detail field or a `title`). `—` on a missing or bad input. */
@@ -40,7 +59,7 @@ export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleString();
+  return DATE_TIME_FORMAT.format(date);
 }
 
 /** Relative "time ago" from an ISO string: `just now`, `12s ago`, `3m ago`, `2h ago`, `4d ago`. */

@@ -6,7 +6,7 @@ import { PulseService, type PulseServiceOptions } from '../metrics/pulse.js';
 import type { RequestEntryContent } from '../request_watcher.js';
 import type { SamplingConfig } from '../sampling/sampling.js';
 import type { TelescopeService } from '../service.js';
-import type { UiHttpContext, UiRequest } from './http.js';
+import type { UiHttpContext } from './http.js';
 import {
   type EntryListRequest,
   encodeTraceCursor,
@@ -16,6 +16,7 @@ import {
   readEntryPage,
   type TraceListRequest,
 } from './list_api.js';
+import { EndpointQuery } from './query_options.js';
 import { type ReplayOptions, type ReplayResult, replayRequest } from './request_replay.js';
 
 /** The resolved pruner slice the retention endpoint echoes (mirrors `ResolvedTelescopeConfig['prune']`). */
@@ -127,11 +128,17 @@ export class TelescopeApi {
 
   /**
    * `GET <path>/api/stats` — dashboard aggregates: total count, top families, and
-   * top tags. `?limit=` caps each top-N list; `?type=` scopes `topFamilies`.
+   * top tags. `filter[limit]` caps each top-N list; `filter[type]` scopes `topFamilies`.
    */
   async stats(ctx: UiHttpContext): Promise<unknown> {
-    const limit = clampSize(readNumber(ctx.request, 'limit') ?? 10, 50);
-    const type = readString(ctx.request, 'type');
+    let query: EndpointQuery;
+    try {
+      query = new EndpointQuery(ctx.request.qs(), { limit: 'number', type: 'string' });
+    } catch (err) {
+      return rejectList(ctx, err);
+    }
+    const limit = clampSize(query.number('limit') ?? 10, 50);
+    const type = query.string('type');
     const [count, topFamilies, topTags] = await Promise.all([
       this.service.count(),
       type !== undefined ? this.service.topFamilies(limit, type) : this.service.topFamilies(limit),
@@ -144,17 +151,29 @@ export class TelescopeApi {
   }
 
   /**
-   * `GET <path>/api/metrics/stats?type=&windowMs=&buckets=` — per-type analytics
-   * (latency percentiles, family/cache/status/exception breakdowns, throughput).
+   * `GET <path>/api/metrics/stats` — per-type analytics (latency percentiles,
+   * family/cache/status/exception breakdowns, throughput). Options: `filter[type]`
+   * (required), `filter[windowMs]`, `filter[buckets]`, `filter[topExceptions]`.
    */
   async metricsStats(ctx: UiHttpContext): Promise<unknown> {
-    const type = readString(ctx.request, 'type');
+    let query: EndpointQuery;
+    try {
+      query = new EndpointQuery(ctx.request.qs(), {
+        type: 'string',
+        windowMs: 'number',
+        buckets: 'number',
+        topExceptions: 'number',
+      });
+    } catch (err) {
+      return rejectList(ctx, err);
+    }
+    const type = query.string('type');
     if (type === undefined) {
       return ctx.response.status(400).send({ error: '`type` query parameter is required' });
     }
-    const windowMs = readNumber(ctx.request, 'windowMs') ?? 3_600_000;
-    const buckets = readNumber(ctx.request, 'buckets');
-    const topExceptions = readNumber(ctx.request, 'topExceptions');
+    const windowMs = query.number('windowMs') ?? 3_600_000;
+    const buckets = query.number('buckets');
+    const topExceptions = query.number('topExceptions');
     try {
       const data = await this.metrics.getStats({
         type,
@@ -169,13 +188,23 @@ export class TelescopeApi {
   }
 
   /**
-   * `GET <path>/api/metrics/timeseries?windowMs=&buckets=&type=` — throughput
-   * over time (total + per-type per bucket).
+   * `GET <path>/api/metrics/timeseries` — throughput over time (total + per-type per
+   * bucket). Options: `filter[windowMs]`, `filter[buckets]`, `filter[type]`.
    */
   async metricsTimeseries(ctx: UiHttpContext): Promise<unknown> {
-    const windowMs = readNumber(ctx.request, 'windowMs') ?? 3_600_000;
-    const buckets = readNumber(ctx.request, 'buckets');
-    const type = readString(ctx.request, 'type');
+    let query: EndpointQuery;
+    try {
+      query = new EndpointQuery(ctx.request.qs(), {
+        windowMs: 'number',
+        buckets: 'number',
+        type: 'string',
+      });
+    } catch (err) {
+      return rejectList(ctx, err);
+    }
+    const windowMs = query.number('windowMs') ?? 3_600_000;
+    const buckets = query.number('buckets');
+    const type = query.string('type');
     try {
       const data = await this.metrics.getTimeseries({
         windowMs,
@@ -231,16 +260,27 @@ export class TelescopeApi {
   }
 
   /**
-   * `GET <path>/api/metrics/screens?windowMs=&kind=&limit=` — per-route traffic.
+   * `GET <path>/api/metrics/screens` — per-route traffic. Options: `filter[windowMs]`,
+   * `filter[kind]`, `filter[limit]`.
    *
    * `kind` splits page visits from API calls, which the request list could not do:
    * a screen navigation and the dozen XHRs it fires were all `request` entries with
    * a url, so one list had to answer two different questions and answered neither.
    */
   async metricsScreens(ctx: UiHttpContext): Promise<unknown> {
-    const windowMs = readNumber(ctx.request, 'windowMs') ?? 3_600_000;
-    const limit = clampSize(readNumber(ctx.request, 'limit') ?? 50, 200);
-    const kind = readString(ctx.request, 'kind');
+    let query: EndpointQuery;
+    try {
+      query = new EndpointQuery(ctx.request.qs(), {
+        windowMs: 'number',
+        limit: 'number',
+        kind: 'string',
+      });
+    } catch (err) {
+      return rejectList(ctx, err);
+    }
+    const windowMs = query.number('windowMs') ?? 3_600_000;
+    const limit = clampSize(query.number('limit') ?? 50, 200);
+    const kind = query.string('kind');
     if (kind !== undefined && kind !== 'page' && kind !== 'api' && kind !== 'asset') {
       return ctx.response.status(400).send({ error: '`kind` must be page, api or asset' });
     }
@@ -256,15 +296,27 @@ export class TelescopeApi {
   }
 
   /**
-   * `GET <path>/api/metrics/ai?windowMs=&buckets=&top=&runs=` — the AI screen: spend (total,
-   * platform and estimated shares, by feature / model / actor, over time), agent runs with their
-   * queue / model / tools timings and per-step breakdown, and the calls that carried no cost.
+   * `GET <path>/api/metrics/ai` — the AI screen: spend (total, platform and estimated
+   * shares, by feature / model / actor, over time), agent runs with their queue / model /
+   * tools timings and per-step breakdown, and the calls that carried no cost. Options:
+   * `filter[windowMs]`, `filter[buckets]`, `filter[top]`, `filter[runs]`.
    */
   async metricsAi(ctx: UiHttpContext): Promise<unknown> {
-    const windowMs = readNumber(ctx.request, 'windowMs') ?? 86_400_000;
-    const buckets = readNumber(ctx.request, 'buckets');
-    const top = readNumber(ctx.request, 'top');
-    const runs = readNumber(ctx.request, 'runs');
+    let query: EndpointQuery;
+    try {
+      query = new EndpointQuery(ctx.request.qs(), {
+        windowMs: 'number',
+        buckets: 'number',
+        top: 'number',
+        runs: 'number',
+      });
+    } catch (err) {
+      return rejectList(ctx, err);
+    }
+    const windowMs = query.number('windowMs') ?? 86_400_000;
+    const buckets = query.number('buckets');
+    const top = query.number('top');
+    const runs = query.number('runs');
     try {
       const data = await this.metrics.getAi({
         windowMs,
@@ -302,11 +354,17 @@ export class TelescopeApi {
   }
 
   /**
-   * `GET <path>/api/metrics/n-plus-one/:traceId?threshold=` — N+1 query-loop
-   * patterns within a trace (loop attribution + wasted-time ranking).
+   * `GET <path>/api/metrics/n-plus-one/:traceId` — N+1 query-loop patterns within a trace
+   * (loop attribution + wasted-time ranking). Option: `filter[threshold]`.
    */
   async metricsNPlusOne(ctx: UiHttpContext, traceId: string): Promise<unknown> {
-    const threshold = readNumber(ctx.request, 'threshold');
+    let query: EndpointQuery;
+    try {
+      query = new EndpointQuery(ctx.request.qs(), { threshold: 'number' });
+    } catch (err) {
+      return rejectList(ctx, err);
+    }
+    const threshold = query.number('threshold');
     const data = await this.metrics.getNPlusOne(traceId, threshold);
     return ctx.response
       .status(200)
@@ -315,23 +373,31 @@ export class TelescopeApi {
   }
 
   /**
-   * `GET <path>/api/metrics/pulse?windowMs=&topN=&cards=` — the aggregated "at a glance"
-   * health rollup (slowest, error rate, throughput, top exceptions, cache hit
-   * ratio, slow route/outgoing/job hotspots, N+1, load-by-user) over a window.
-   * `cards=a,b` computes only those cards (of the configured ones).
+   * `GET <path>/api/metrics/pulse` — the aggregated "at a glance" health rollup (slowest,
+   * error rate, throughput, top exceptions, cache hit ratio, slow route/outgoing/job
+   * hotspots, N+1, load-by-user) over a window. Options: `filter[windowMs]`, `filter[topN]`,
+   * `filter[cards]` (`filter[cards]=a,b` or repeated `filter[cards][]=a`) to compute only
+   * those cards (of the configured ones).
    */
   async metricsPulse(ctx: UiHttpContext): Promise<unknown> {
-    const windowMs = readNumber(ctx.request, 'windowMs');
-    const topN = readNumber(ctx.request, 'topN');
-    const cards = readString(ctx.request, 'cards')
-      ?.split(',')
-      .map((card) => card.trim())
-      .filter((card) => card !== '');
+    let query: EndpointQuery;
+    try {
+      query = new EndpointQuery(ctx.request.qs(), {
+        windowMs: 'number',
+        topN: 'number',
+        cards: 'list',
+      });
+    } catch (err) {
+      return rejectList(ctx, err);
+    }
+    const windowMs = query.number('windowMs');
+    const topN = query.number('topN');
+    const cards = query.list('cards');
     try {
       const data = await this.pulse.getHealth({
         ...(windowMs !== undefined ? { windowMs } : {}),
         ...(topN !== undefined ? { topN } : {}),
-        ...(cards !== undefined && cards.length > 0 ? { cards } : {}),
+        ...(cards !== undefined ? { cards } : {}),
       });
       return ctx.response.status(200).header('content-type', 'application/json').send({ data });
     } catch (err) {
@@ -485,21 +551,4 @@ function summarize(entry: Entry): string {
 function clampSize(value: number, max: number): number {
   if (!Number.isFinite(value) || value <= 0) return DEFAULT_TOP;
   return Math.min(Math.floor(value), max);
-}
-
-function readString(request: UiRequest, key: string): string | undefined {
-  const value = request.qs()[key];
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed === '' ? undefined : trimmed;
-}
-
-function readNumber(request: UiRequest, key: string): number | undefined {
-  const value = request.qs()[key];
-  if (typeof value === 'number') return value;
-  if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = Number(value);
-    return Number.isNaN(parsed) ? undefined : parsed;
-  }
-  return undefined;
 }

@@ -19,14 +19,26 @@ export function clampRate(rate: number | undefined): number {
   return Math.min(1, Math.max(0, rate));
 }
 
+/**
+ * Bounded memo of trace-id hashes: one request runs the same query dozens of times, and
+ * the hash is a pure function of the id, so recomputing it per entry is wasted work.
+ */
+const TRACE_UNIT_CACHE_LIMIT = 4_096;
+const traceUnits = new Map<string, number>();
+
 /** FNV-1a over the trace id, mapped to [0, 1). Stable across processes and restarts. */
 export function traceUnit(traceId: string): number {
+  const cached = traceUnits.get(traceId);
+  if (cached !== undefined) return cached;
   let hash = 0x811c9dc5;
   for (let i = 0; i < traceId.length; i++) {
     hash ^= traceId.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193);
   }
-  return (hash >>> 0) / 0x1_0000_0000;
+  const unit = (hash >>> 0) / 0x1_0000_0000;
+  if (traceUnits.size >= TRACE_UNIT_CACHE_LIMIT) traceUnits.clear();
+  traceUnits.set(traceId, unit);
+  return unit;
 }
 
 /**

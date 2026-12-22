@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Badge } from '../agora-kit/ui/badge';
 import { Button } from '../agora-kit/ui/button';
 import { formatDateTime, formatDuration } from '../client/format.js';
@@ -45,7 +45,7 @@ export function EntryDetail({
             <Panel>
               <SectionTitle title="Content" hint={<TypeBadge type={entry.type} />} />
               {isRequest(entry) && <RequestHeader content={entry.content as RequestEntryContent} />}
-              <pre className={CODE_CLASS}>{stringify(entry.content)}</pre>
+              <EntryContent content={entry.content} />
               {isException(entry) && (
                 <DiagnosePanel entryId={entry.id} aiEnabled={meta.data?.ai?.enabled ?? false} />
               )}
@@ -139,6 +139,13 @@ function RequestHeader({ content }: { content: RequestEntryContent }) {
       </span>
     </div>
   );
+}
+
+/** Pretty-printed content, memoized so sibling state updates (meta, panels) do not
+ *  re-serialize a large body on every render. */
+function EntryContent({ content }: { content: unknown }) {
+  const text = useMemo(() => stringify(content), [content]);
+  return <pre className={CODE_CLASS}>{text}</pre>;
 }
 
 /** Pretty-print any JSON content; fall back to `String()` for a non-serializable value. */

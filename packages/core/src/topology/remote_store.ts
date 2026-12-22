@@ -253,31 +253,53 @@ export class RemoteTelescopeStore implements TelescopeStore {
    * send failed. Used at shutdown and by tests.
    */
   async flush(): Promise<void> {
-    if (this.inflight !== null) await this.inflight;
-    while (this.buffer.length > 0 || this.pendingHeartbeat !== null) {
+    for (;;) {
+      // A scheduled drain may have started while we awaited (and spliced the buffer
+      // into its own batch): follow the in-flight send instead of returning early or
+      // starting a second one concurrently.
+      if (this.inflight !== null) {
+        if (!(await this.inflight)) return;
+        continue;
+      }
+      if (this.buffer.length === 0 && this.pendingHeartbeat === null) return;
       if (!(await this.sendNext())) return;
     }
   }
 
   private sendNext(): Promise<boolean> {
-    const run = this.sendBatch().finally(() => {
-      this.inflight = null;
-    });
+    const run = this.sendBatch().then(
+      (ok) => {
+        this.inflight = null;
+        // A successful batch can leave more entries buffered (or a heartbeat queued)
+        // while the microtask that woke this send was already consumed: keep draining
+        // now instead of waiting for the next flush interval.
+        if (ok && (this.buffer.length > 0 || this.pendingHeartbeat !== null)) {
+          queueMicrotask(() => void this.tick());
+        }
+        return ok;
+      },
+      (error) => {
+        this.inflight = null;
+        throw error;
+      },
+    );
     this.inflight = run;
     return run;
   }
 
   /** Take the next batch, send it; `true` on success. */
   private async sendBatch(): Promise<boolean> {
-    const batch: Pending[] = [];
+    // Measure the batch without mutating the buffer, then splice it out once (a
+    // per-entry `shift()` moved every remaining element — O(n²) on a full buffer).
+    let count = 0;
     let bytes = 0;
-    while (batch.length < this.batchSize && this.buffer.length > 0) {
-      const next = this.buffer[0] as Pending;
-      if (batch.length > 0 && bytes + next.bytes > this.options.maxBatchBytes) break;
-      batch.push(next);
+    while (count < this.batchSize && count < this.buffer.length) {
+      const next = this.buffer[count] as Pending;
+      if (count > 0 && bytes + next.bytes > this.options.maxBatchBytes) break;
       bytes += next.bytes;
-      this.buffer.shift();
+      count += 1;
     }
+    const batch = count > 0 ? this.buffer.splice(0, count) : [];
     const heartbeat = this.pendingHeartbeat;
     if (batch.length === 0 && heartbeat === null) return true;
     this.pendingHeartbeat = null;

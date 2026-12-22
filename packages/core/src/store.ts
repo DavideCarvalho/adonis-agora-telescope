@@ -104,6 +104,33 @@ export interface BucketCountQuery {
   tagGroups?: TagGroups;
 }
 
+/**
+ * One request entry's fields Pulse reads, without the rest of the row (content body, sequence,
+ * origin, trace id). Returned by {@link TelescopeStore.listRequestFacts}.
+ */
+export interface RequestPulseFact {
+  durationMs: number | null;
+  familyHash: string | null;
+  /** The request route: `familyHash` when present, else `METHOD url` / `url` from content, else `null`. */
+  route: string | null;
+  /** The HTTP status code from content, only when it is a number. */
+  status: number | null;
+  /** The id of the first `user:<id>` tag, or `null`. */
+  user: string | null;
+}
+
+/** What {@link TelescopeStore.listRequestFacts} reads. */
+export interface RequestPulseQuery {
+  /** Window start (exclusive). */
+  after: Date;
+  /** Window end (inclusive). */
+  before: Date;
+  /** At most this many requests, newest first. */
+  limit: number;
+  /** Only entries inside these tag groups (see {@link TagGroups}). */
+  tagGroups?: TagGroups;
+}
+
 /** What {@link TelescopeStore.listSlowest} reads. */
 export interface SlowestQuery {
   /** Window start (exclusive). */
@@ -237,6 +264,14 @@ export interface TelescopeStore {
   /** Fetch a single entry by id, or `null` when absent. */
   get(id: string): Promise<Entry | null>;
 
+  /**
+   * OPTIONAL batched {@link get}: the stored entries for these ids, unknown ids omitted. It is
+   * the same full entry `get` returns, in one read when the store can (SQL: chunked
+   * `whereIn('id', …)`) instead of one query per id. Callers that would otherwise loop over
+   * `get` for a handful of ids use it when present and fall back to `get` otherwise.
+   */
+  getMany?(ids: string[]): Promise<Entry[]>;
+
   /** List entries matching `query`, newest-first. */
   list(query?: EntryQuery): Promise<Entry[]>;
 
@@ -311,6 +346,14 @@ export interface TelescopeStore {
   countTags?(query: TagCountQuery): Promise<KeyCountRow[]>;
 
   /**
+   * OPTIONAL fast path for Pulse's request cards (request health, slow routes, load by user):
+   * the newest `limit` request entries of the window as compact {@link RequestPulseFact}s,
+   * without hydrating the full rows or shipping their content. Without it Pulse lists the
+   * request entries with only the content fields those cards read.
+   */
+  listRequestFacts?(query: RequestPulseQuery): Promise<RequestPulseFact[]>;
+
+  /**
    * OPTIONAL fast path for the Pulse "slowest" card: the `limit` entries of the window
    * with the largest `durationMs` (entries without one excluded), slowest first, ties in
    * ascending id order. `content` may be omitted. Without it Pulse scans the window.
@@ -332,22 +375,23 @@ export interface TelescopeStore {
   listDurations?(query: DurationQuery): Promise<DurationRow[]>;
 
   /**
-   * Whether {@link countByBucket}, {@link listSlowest}, {@link countTraceRepeats},
-   * {@link listDurations} and {@link pageTraceIds} honor a query's `tagGroups`. A view narrowed to
-   * some tenants or apps uses those fast paths
-   * only when this is `true`: a store that ignored the groups would count entries the
-   * viewer may not see.
+   * Whether {@link countByBucket}, {@link listRequestFacts}, {@link listSlowest},
+   * {@link countTraceRepeats}, {@link listDurations} and {@link pageTraceIds} honor a query's
+   * `tagGroups`. A view narrowed to some tenants or apps uses those fast paths only when this is
+   * `true`: a store that ignored the groups would count entries the viewer may not see.
    */
   readonly honorsTagGroups?: boolean;
 }
 
 /** The optional read methods a store may implement on top of the required contract. */
 const OPTIONAL_READS = [
+  'getMany',
   'listTraceIds',
   'pageTraceIds',
   'countByBucket',
   'countFamilies',
   'countTags',
+  'listRequestFacts',
   'listSlowest',
   'countTraceRepeats',
   'listDurations',

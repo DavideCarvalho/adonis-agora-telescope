@@ -256,57 +256,73 @@ export function createIngestHandler(options: IngestHandlerOptions) {
     if (body.entries.length > limits.maxEntries) {
       return deny(413, `at most ${limits.maxEntries} entries per batch`);
     }
+    // Start the heartbeat write alongside the entries: it is independent, so a slow
+    // fleet store no longer delays ingesting the batch. Errors stay swallowed.
+    let heartbeatWrite: Promise<void> | null = null;
     if (body.heartbeat !== undefined && options.onHeartbeat !== undefined) {
       const heartbeat = normalizeHeartbeat(body.heartbeat);
       if (heartbeat !== null) {
-        try {
-          await runAsTelescopeWork(async () => options.onHeartbeat?.(verified, heartbeat));
-        } catch {
-          // The fleet store is down: the entries are still taken.
-        }
+        heartbeatWrite = runAsTelescopeWork(async () =>
+          options.onHeartbeat?.(verified, heartbeat),
+        ).then(
+          () => undefined,
+          () => undefined,
+        );
       }
     }
     const store = options.store();
-    if (store === null) return deny(503, 'telescope is not running on this server');
+    if (store === null) {
+      if (heartbeatWrite !== null) await heartbeatWrite;
+      return deny(503, 'telescope is not running on this server');
+    }
 
     const relay = relayScope(verified.capabilities);
+    const entries = body.entries as unknown[];
     const result: IngestResult = { accepted: 0, duplicates: 0, rejected: 0 };
     // Every entry of the batch is handed to the store before any is awaited: a store that buffers
     // writes (the lucid one writes everything recorded in one tick as one multi-row INSERT) stores
-    // the batch in a handful of statements instead of one per entry.
-    const writes: Array<{ id: string; write: Promise<unknown> }> = [];
-    const inBatch = new Set<string>();
-    for (const raw of body.entries) {
-      const normalized = normalize(raw, verified, relay, limits);
-      if (normalized === null) {
-        result.rejected += 1;
-        continue;
+    // the batch in a handful of statements instead of one per entry. One telescope-work scope
+    // covers the whole loop (the store records inside it), instead of one ALS run per entry.
+    const writes = runAsTelescopeWork(() => {
+      const out: Array<{ id: string; write: Promise<unknown> }> = [];
+      const inBatch = new Set<string>();
+      for (const raw of entries) {
+        const normalized = normalize(raw, verified, relay, limits);
+        if (normalized === null) {
+          result.rejected += 1;
+          continue;
+        }
+        const { app, relayed, ...entry } = normalized;
+        // Stored as `<app>:<id>`: the app's own id, which no other app can collide with. A relayed
+        // entry is `<relayer>~<app>:<id>` (`~` is never in an app name): keyed on who sent it, so two
+        // relayers (or a relayer and the app itself) never overwrite each other. The store skips an
+        // id it already holds, so a retry is stored once even after a restart.
+        const id = relayed ? `${verified.partition}~${app}:${entry.id}` : `${app}:${entry.id}`;
+        if (id.length > MAX_STORED_ID) {
+          result.rejected += 1;
+          continue;
+        }
+        if (recent.has(id) || inBatch.has(id)) {
+          result.duplicates += 1;
+          continue;
+        }
+        inBatch.add(id);
+        const input: RecordInput & { id: string; createdAt?: string } = { ...entry, id };
+        // Telescope's own work: nothing the write causes (its INSERT) is recorded again.
+        // A store that throws synchronously becomes a rejection (a 503 below), and `record`
+        // is still called right away, so the batch stays in one tick.
+        let write: Promise<unknown>;
+        try {
+          write = Promise.resolve(store.record(input));
+        } catch (error) {
+          write = Promise.reject(error);
+        }
+        out.push({ id, write });
       }
-      const { app, relayed, ...entry } = normalized;
-      // Stored as `<app>:<id>`: the app's own id, which no other app can collide with. A relayed
-      // entry is `<relayer>~<app>:<id>` (`~` is never in an app name): keyed on who sent it, so two
-      // relayers (or a relayer and the app itself) never overwrite each other. The store skips an
-      // id it already holds, so a retry is stored once even after a restart.
-      const id = relayed ? `${verified.partition}~${app}:${entry.id}` : `${app}:${entry.id}`;
-      if (id.length > MAX_STORED_ID) {
-        result.rejected += 1;
-        continue;
-      }
-      if (recent.has(id) || inBatch.has(id)) {
-        result.duplicates += 1;
-        continue;
-      }
-      inBatch.add(id);
-      const input: RecordInput & { id: string; createdAt?: string } = { ...entry, id };
-      // Telescope's own work: nothing the write causes (its INSERT) is recorded again.
-      // `new Promise` turns a store that throws synchronously into a rejection (a 503 below), and
-      // still calls `record` right away, so the batch stays in one tick.
-      const write = new Promise((resolve) =>
-        resolve(runAsTelescopeWork(() => store.record(input))),
-      );
-      writes.push({ id, write });
-    }
+      return out;
+    });
     const outcomes = await Promise.allSettled(writes.map((w) => w.write));
+    if (heartbeatWrite !== null) await heartbeatWrite;
     let failed = false;
     outcomes.forEach((outcome, i) => {
       if (outcome.status === 'fulfilled') {

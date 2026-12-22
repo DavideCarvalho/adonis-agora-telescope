@@ -403,7 +403,10 @@ export function FleetSection({ onOpenEntry }: { onOpenEntry: (id: string) => voi
   // In the URL (`#/fleet?role=queue:work`).
   const [role, setRole] = useQueryState('role', parseAsString.withOptions({ history: 'push' }));
   useEffect(() => {
-    const timer = setInterval(reload, REFRESH_MS);
+    const timer = setInterval(() => {
+      // Do not poll the aggregation endpoint while the tab is hidden.
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') reload();
+    }, REFRESH_MS);
     return () => clearInterval(timer);
   }, [reload]);
 

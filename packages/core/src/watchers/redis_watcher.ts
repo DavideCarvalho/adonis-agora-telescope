@@ -255,10 +255,18 @@ export class RedisWatcher {
    * list, and sampling comes last so a filtered-out command never burns entropy.
    */
   shouldRecord(command: RedisCommandLike, connection: string | null): boolean {
-    if (connection !== null && this.ignoreConnections.has(connection.toLowerCase())) return false;
+    if (
+      connection !== null &&
+      this.ignoreConnections.size > 0 &&
+      this.ignoreConnections.has(connection.toLowerCase())
+    ) {
+      return false;
+    }
 
-    const name = typeof command.name === 'string' ? command.name.toUpperCase() : '';
-    if (this.ignoreCommands.has(name)) return false;
+    if (this.ignoreCommands.size > 0) {
+      const name = typeof command.name === 'string' ? command.name.toUpperCase() : '';
+      if (this.ignoreCommands.has(name)) return false;
+    }
 
     if (this.ignoreKeys.length > 0) {
       const key = firstKey(command);
@@ -378,9 +386,9 @@ export class RedisWatcher {
   private accountForFlood(command: RedisCommandLike): void {
     if (this.floodWarnPerMinute === 0 || this.floodWarned) return;
 
-    const elapsed = now() - this.windowStartedAt;
-    if (elapsed >= 60_000) {
-      this.windowStartedAt = now();
+    const current = now();
+    if (current - this.windowStartedAt >= 60_000) {
+      this.windowStartedAt = current;
       this.windowCount = 0;
       this.windowCommands.clear();
       this.windowKeyPrefixes.clear();
@@ -393,7 +401,7 @@ export class RedisWatcher {
     if (key !== null) {
       // Group by the first two colon-segments — `app:rlflx:foo` → `app:rlflx`, which
       // is the granularity someone would actually paste into `ignoreKeys`.
-      const prefix = key.split(':').slice(0, 2).join(':');
+      const prefix = keyPrefix(key);
       this.windowKeyPrefixes.set(prefix, (this.windowKeyPrefixes.get(prefix) ?? 0) + 1);
     }
 
@@ -401,6 +409,14 @@ export class RedisWatcher {
     this.floodWarned = true;
     console.warn(formatFloodWarning(this.windowCount, this.windowCommands, this.windowKeyPrefixes));
   }
+}
+
+/** The first two colon-separated segments of `key` (same as `split(':').slice(0, 2).join(':')`), without allocating the split array. */
+function keyPrefix(key: string): string {
+  const first = key.indexOf(':');
+  if (first === -1) return key;
+  const second = key.indexOf(':', first + 1);
+  return second === -1 ? key : key.slice(0, second);
 }
 
 /** Largest-count entry of a tally, or `null` when empty. */

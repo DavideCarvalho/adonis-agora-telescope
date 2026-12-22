@@ -240,7 +240,9 @@ for (const target of targets) {
     });
 
     it('the store offers the fast paths', () => {
+      expect(typeof store.listRequestFacts).toBe('function');
       expect(typeof store.listSlowest).toBe('function');
+      expect(typeof store.getMany).toBe('function');
       expect(typeof store.countTraceRepeats).toBe('function');
       expect(store.honorsTagGroups).toBe(true);
     });
@@ -360,3 +362,97 @@ for (const target of targets) {
     });
   });
 }
+
+describe('pulse request facts (sqlite)', () => {
+  it('derive the same summary with familyHash, missing fields, null content and scoping', async () => {
+    const harness: TestHarness = await makeHarness();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    try {
+      const store = new LucidTelescopeStore(harness.lucid, { autoCreateTable: true });
+      const at = (s: number) => new Date(NOW - 60_000 + s * 1_000);
+      const record = (input: Parameters<LucidTelescopeStore['record']>[0]) =>
+        store.record({ ...input, createdAt: input.createdAt ?? at(0) });
+      const first = await record({
+        type: 'request',
+        familyHash: 'orders.show',
+        content: { method: 'GET', url: '/ignored', status: 201 },
+        durationMs: 50,
+        tags: ['app:a', 'user:first', 'user:second'],
+        createdAt: at(0),
+      });
+      await record({
+        type: 'request',
+        content: { url: '/no-method', status: '500' },
+        durationMs: null,
+        tags: ['app:a'],
+        createdAt: at(1),
+      });
+      const hidden = await record({
+        type: 'request',
+        content: null,
+        durationMs: 12,
+        tags: ['app:b'],
+        createdAt: at(2),
+      });
+      await record({
+        type: 'request',
+        content: { method: 'POST', url: '/missing-status' },
+        durationMs: 1_500,
+        tags: ['app:a', 'user:u9'],
+        createdAt: at(3),
+      });
+      await record({
+        type: 'request',
+        familyHash: '',
+        content: { method: 'DELETE', url: '/empty-family', status: 404 },
+        durationMs: 20,
+        tags: ['app:a'],
+        createdAt: at(4),
+      });
+      await store.flush();
+
+      const facts = await store.listRequestFacts!({
+        after: at(-1),
+        before: at(10),
+        limit: 100,
+      });
+      expect(facts).toEqual([
+        { durationMs: 20, familyHash: '', route: '', status: 404, user: null },
+        {
+          durationMs: 1_500,
+          familyHash: null,
+          route: 'POST /missing-status',
+          status: null,
+          user: 'u9',
+        },
+        { durationMs: 12, familyHash: null, route: null, status: null, user: null },
+        { durationMs: null, familyHash: null, route: '/no-method', status: null, user: null },
+        {
+          durationMs: 50,
+          familyHash: 'orders.show',
+          route: 'orders.show',
+          status: 201,
+          user: 'first',
+        },
+      ]);
+
+      const fast = await new PulseService(store).getHealth({ windowMs: HOUR });
+      const slow = await new PulseService(legacy(store)).getHealth({ windowMs: HOUR });
+      expect(fast).toEqual(slow);
+
+      const scopedFast = scopedStore(store, null, ['app:a']);
+      const scopedSlow = scopedStore(legacy(store), null, ['app:a']);
+      expect(await new PulseService(scopedFast).getHealth({ windowMs: HOUR })).toEqual(
+        await new PulseService(scopedSlow).getHealth({ windowMs: HOUR }),
+      );
+      // getMany obeys the scope too.
+      expect((await scopedFast.getMany!([first.id, hidden.id])).map((e) => e.id)).toEqual([
+        first.id,
+      ]);
+    } finally {
+      vi.useRealTimers();
+      await harness.cleanup();
+    }
+  });
+});

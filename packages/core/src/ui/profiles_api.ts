@@ -68,7 +68,10 @@ export class ProfilesApi {
       return rejectList(ctx, err);
     }
     request.query.type = EntryType.CpuProfile;
-    const { rows, nextCursor } = await readEntryPage((q) => this.service.list(q), request);
+    const { rows, nextCursor } = await readEntryPage(
+      (q) => this.service.list({ ...q, omitContent: true }),
+      request,
+    );
     const data: EntrySummary[] = rows.map(toSummary);
     return ctx.response
       .status(200)

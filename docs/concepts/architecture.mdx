@@ -96,6 +96,7 @@ export default {
 
 ## API
 
-`GET <path>/api/architecture?window=1h|6h|24h` answers what the page draws:
+`GET <path>/api/architecture?filter[window]=1h|6h|24h` answers what the page draws:
 `{ apps, calls, grants, sources: { fleet, calls, grants }, truncated }`. Like the fleet, it
-is shared infrastructure: a viewer limited to some organizations gets `403`.
+is shared infrastructure: a viewer limited to some organizations gets `403`. The legacy flat
+`?window=` param is still accepted for 1.x compatibility and is removed next iteration.

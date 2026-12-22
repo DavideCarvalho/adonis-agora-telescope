@@ -33,7 +33,7 @@ const DEFAULT_LIMIT = 50;
 
 /** Narrows an entry's content to a request label (`METHOD url`). The Adonis
  *  request watcher records `{ method, url }` content. */
-function asRequestLabel(content: unknown): string | undefined {
+export function asRequestLabel(content: unknown): string | undefined {
   if (typeof content !== 'object' || content === null) return undefined;
   const record = content as Record<string, unknown>;
   const url = typeof record.url === 'string' ? record.url : undefined;
@@ -43,7 +43,7 @@ function asRequestLabel(content: unknown): string | undefined {
 }
 
 /** Extract the request entry's user label (`email` ?? `id`) from its content, when present. */
-function asRequestUserLabel(content: unknown): string | undefined {
+export function asRequestUserLabel(content: unknown): string | undefined {
   if (typeof content !== 'object' || content === null) return undefined;
   const record = content as { user?: unknown };
   if (typeof record.user !== 'object' || record.user === null) return undefined;

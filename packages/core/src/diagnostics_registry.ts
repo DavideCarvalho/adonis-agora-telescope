@@ -48,7 +48,10 @@ export function isDiagnosticClaimed(lib: string, event: string): boolean {
   const claims = (globalThis as Record<symbol, unknown>)[CLAIMS_KEY] as
     | Map<string, number>
     | undefined;
-  return claims?.has(`${lib}:${event}`) ?? false;
+  // Check for the slot before building the key: with no sibling claiming anything (the common
+  // case) every diagnostic event skipped one string allocation here.
+  if (claims === undefined) return false;
+  return claims.has(`${lib}:${event}`);
 }
 
 /**
