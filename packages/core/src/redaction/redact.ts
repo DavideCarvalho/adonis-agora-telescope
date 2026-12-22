@@ -336,12 +336,48 @@ export function redactBoundedWith(
   const maxArrayLength = options.maxArrayLength ?? DEFAULT_MAX_ARRAY_LENGTH;
   const maxNodes = options.maxNodes ?? DEFAULT_MAX_NODES;
   const maxContentBytes = options.maxContentBytes ?? DEFAULT_MAX_CONTENT_BYTES;
-  const seen = new WeakSet<object>();
-  const keyMasked = maskedKeyLookup(spec);
   // Dotted paths only matter when `paths` were configured. Without them (the
   // default) skip building a path string per visited key/index — it was the walk's
   // main allocation and nothing would ever read it.
   const trackPaths = paths.size > 0;
+
+  // Fast paths for the leaf shapes that dominate the hot path (a primitive root, or
+  // the string[] of tags). They reproduce the walk's budget accounting exactly,
+  // including every truncation marker, without allocating a WeakSet or closures.
+  if (value === null || typeof value !== 'object') {
+    if (maxNodes <= 0 || maxContentBytes <= 0) return { value: SIZE_MARKER, truncated: true };
+    if (typeof value === 'string' && value.length > maxStringLength) {
+      return {
+        value: `${value.slice(0, maxStringLength)}${STRING_TRUNCATION_SUFFIX}`,
+        truncated: true,
+      };
+    }
+    return { value, truncated: false };
+  }
+  if (Array.isArray(value) && maxDepth > 0 && value.length <= maxArrayLength) {
+    const length = value.length;
+    if (maxNodes > length && maxContentBytes > 0) {
+      let bytesUsed = NODE_BYTE_OVERHEAD;
+      let allShortStrings = true;
+      for (let index = 0; index < length; index++) {
+        const item = value[index];
+        if (typeof item !== 'string' || item.length > maxStringLength) {
+          allShortStrings = false;
+          break;
+        }
+        // The walk checks the remaining budget BEFORE visiting each item.
+        if (bytesUsed >= maxContentBytes) {
+          allShortStrings = false;
+          break;
+        }
+        bytesUsed += NODE_BYTE_OVERHEAD + item.length;
+      }
+      if (allShortStrings) return { value: value.slice(), truncated: false };
+    }
+  }
+
+  const seen = new WeakSet<object>();
+  const keyMasked = maskedKeyLookup(spec);
 
   // Mutable walk state: node + byte budgets and a truncation flag. Kept in the
   // closure (not threaded through args) so the per-call accounting stays cheap.

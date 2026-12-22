@@ -155,7 +155,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function computeLatency(entries: Entry[], slowMs: number): LatencyStats | undefined {
+export function computeLatency(
+  entries: readonly Pick<Entry, 'durationMs'>[],
+  slowMs: number,
+  percentiles?: LatencyPercentilesOverride,
+): LatencyStats | undefined {
+  // With pre-estimated percentiles, only count/max/slow are needed: one pass and no
+  // durations array/sort (the caller replaces the raw percentiles anyway).
+  if (percentiles !== undefined) {
+    let count = 0;
+    let slow = 0;
+    let max = Number.NEGATIVE_INFINITY;
+    for (const entry of entries) {
+      if (typeof entry.durationMs !== 'number') continue;
+      count += 1;
+      if (entry.durationMs >= slowMs) slow += 1;
+      if (entry.durationMs > max) max = entry.durationMs;
+    }
+    if (count === 0) return undefined;
+    return { count, p50: percentiles.p50, p95: percentiles.p95, p99: percentiles.p99, max, slow };
+  }
   const durations: number[] = [];
   let slow = 0;
   for (const entry of entries) {
@@ -222,7 +241,7 @@ function computeFamilies(entries: Entry[], topFamilies: number): FamilyLatency[]
   return families.slice(0, topFamilies);
 }
 
-function computeCache(entries: Entry[], topKeys: number): CacheStats {
+export function computeCache(entries: Entry[], topKeys: number): CacheStats {
   let hits = 0;
   let misses = 0;
   let sets = 0;
@@ -263,16 +282,18 @@ function statusOf(content: unknown): number | null {
   return typeof status === 'number' ? status : null;
 }
 
-function computeStatus(entries: Entry[]): StatusBreakdown {
+/** Count one request status code into the {@link StatusBreakdown} bucket it falls in. */
+export function addStatusCode(breakdown: StatusBreakdown, code: number | null): void {
+  if (code !== null && code >= 200 && code < 300) breakdown['2xx'] += 1;
+  else if (code !== null && code >= 300 && code < 400) breakdown['3xx'] += 1;
+  else if (code !== null && code >= 400 && code < 500) breakdown['4xx'] += 1;
+  else if (code !== null && code >= 500 && code < 600) breakdown['5xx'] += 1;
+  else breakdown.other += 1;
+}
+
+export function computeStatus(entries: Entry[]): StatusBreakdown {
   const breakdown: StatusBreakdown = { '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0, other: 0 };
-  for (const entry of entries) {
-    const code = statusOf(entry.content);
-    if (code !== null && code >= 200 && code < 300) breakdown['2xx'] += 1;
-    else if (code !== null && code >= 300 && code < 400) breakdown['3xx'] += 1;
-    else if (code !== null && code >= 400 && code < 500) breakdown['4xx'] += 1;
-    else if (code !== null && code >= 500 && code < 600) breakdown['5xx'] += 1;
-    else breakdown.other += 1;
-  }
+  for (const entry of entries) addStatusCode(breakdown, statusOf(entry.content));
   return breakdown;
 }
 
@@ -312,7 +333,7 @@ function bucketIndexFor(
   return Math.min(count - 1, Math.max(0, rawIndex));
 }
 
-function computeExceptions(
+export function computeExceptions(
   entries: Entry[],
   windowStart: Date,
   windowEnd: Date,
@@ -320,7 +341,14 @@ function computeExceptions(
   topExceptions: number,
 ): ExceptionGroupStats[] {
   const bucketCount = Math.max(1, Math.floor(buckets));
-  const groups = new Map<string, ExceptionAccumulator>();
+  // `overTime` is allocated lazily: a singleton group only remembers its one bucket
+  // (no bucket array at all) and gets its array only if it makes the top list. A
+  // high-cardinality error window can have thousands of singletons while a handful
+  // of groups repeat, so this keeps the one-pass cost without the per-group arrays.
+  const groups = new Map<
+    string,
+    Omit<ExceptionAccumulator, 'overTime'> & { firstBucket: number; overTime?: number[] }
+  >();
 
   for (const entry of entries) {
     const fields = exceptionFields(entry.content);
@@ -331,17 +359,22 @@ function computeExceptions(
     if (existing) {
       existing.count += 1;
       if (entry.createdAt > existing.lastAt) existing.lastAt = entry.createdAt;
-      existing.overTime[index] = (existing.overTime[index] ?? 0) + 1;
+      if (existing.overTime === undefined) {
+        const overTime = new Array<number>(bucketCount).fill(0);
+        overTime[existing.firstBucket] = 1;
+        overTime[index] = (overTime[index] ?? 0) + 1;
+        existing.overTime = overTime;
+      } else {
+        existing.overTime[index] = (existing.overTime[index] ?? 0) + 1;
+      }
     } else {
-      const overTime = new Array<number>(bucketCount).fill(0);
-      overTime[index] = 1;
       groups.set(key, {
         type: entry.type,
         class: fields.class,
         message: fields.message,
         count: 1,
         lastAt: entry.createdAt,
-        overTime,
+        firstBucket: index,
       });
     }
   }
@@ -352,7 +385,15 @@ function computeExceptions(
       (a, b) =>
         b.count - a.count || b.lastAt.getTime() - a.lastAt.getTime() || a.key.localeCompare(b.key),
     )
-    .slice(0, topExceptions);
+    .slice(0, topExceptions)
+    .map(({ firstBucket, overTime, ...group }) => {
+      let series = overTime;
+      if (series === undefined) {
+        series = new Array<number>(bucketCount).fill(0);
+        series[firstBucket] = 1;
+      }
+      return { ...group, overTime: series };
+    });
 }
 
 /**
@@ -377,7 +418,9 @@ export function summarizeStats(input: SummarizeStatsInput): StatsResult {
   } = input;
 
   const overTime = bucketTimeseries(entries, windowStart, windowEnd, buckets);
-  const latency = computeLatency(entries, slowMs);
+  // When the caller supplied histogram percentile estimates, computeLatency takes
+  // them directly (count/max/slow stay raw-derived) without sorting the durations.
+  const latency = computeLatency(entries, slowMs, latencyPercentiles);
 
   const result: StatsResult = {
     type,
@@ -387,15 +430,6 @@ export function summarizeStats(input: SummarizeStatsInput): StatsResult {
     truncated,
   };
 
-  // When the caller supplied histogram percentile estimates, substitute
-  // p50/p95/p99 (count/max/slow stay raw-derived). This only fires when the raw
-  // scan also found latency samples, keeping the "no durations ⇒ no latency"
-  // shape identical to the pure raw path.
-  if (latency !== undefined && latencyPercentiles !== undefined) {
-    latency.p50 = latencyPercentiles.p50;
-    latency.p95 = latencyPercentiles.p95;
-    latency.p99 = latencyPercentiles.p99;
-  }
   if (latency !== undefined) result.latency = latency;
   if (type === EntryType.Query) {
     const families = computeFamilies(entries, topFamilies);

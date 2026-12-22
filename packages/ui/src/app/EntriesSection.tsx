@@ -93,9 +93,9 @@ export function EntriesSection({
   const rows: EntrySummary[] = useMemo(() => {
     const base = state.data?.data ?? [];
     if (!live || page !== 1 || tail.entries.length === 0) return base;
+    const searchLower = search.toLowerCase();
     const matches = (e: EntrySummary) =>
-      (!type || e.type === type) &&
-      (!search || e.summary.toLowerCase().includes(search.toLowerCase()));
+      (!type || e.type === type) && (!searchLower || e.summary.toLowerCase().includes(searchLower));
     const seen = new Set<string>();
     const merged: EntrySummary[] = [];
     for (const e of [...tail.entries.filter(matches), ...base]) {

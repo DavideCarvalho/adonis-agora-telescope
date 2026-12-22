@@ -3,6 +3,7 @@ import { currentTraceId } from '../context_accessor.js';
 import {
   type BatchOrigin,
   type Entry,
+  EntryType,
   isBatchOrigin,
   type RecordInput,
   resolveCreatedAt,
@@ -18,6 +19,8 @@ import type {
   EntryQuery,
   FamilyCountQuery,
   KeyCountRow,
+  RequestPulseFact,
+  RequestPulseQuery,
   SlowestQuery,
   TagCountQuery,
   TagGroups,
@@ -400,7 +403,9 @@ const COLUMNS_WITHOUT_CONTENT = [
 interface PendingWrite {
   row: TelescopeColumns;
   bytes: number;
-  resolve: () => void;
+  /** The entry came with an explicit id, so a duplicate-key failure means it is already stored. */
+  idempotent: boolean;
+  resolve: (persisted?: Entry) => void;
   reject: (error: unknown) => void;
 }
 
@@ -449,6 +454,8 @@ export class LucidTelescopeStore implements TelescopeStore {
   readonly readOnly: boolean;
   /** Lazily-resolved init (table creation + sequence seed), run once — re-run after a failure. */
   private ready: Promise<void> | null = null;
+  /** Whether the current {@link ready} attempt has resolved, so callers can skip the `await`. */
+  private initialized = false;
   /** When the current {@link ready} attempt failed (epoch ms), or null while it has not. */
   private initFailedAt: number | null = null;
   private sequence = 0;
@@ -499,7 +506,7 @@ export class LucidTelescopeStore implements TelescopeStore {
 
   async record<TContent>(input: RecordInput<TContent>): Promise<Entry<TContent>> {
     if (this.readOnly) throw new Error(READ_ONLY_STORE_ERROR);
-    await this.init();
+    if (!this.initialized) await this.init();
     const traceId = input.traceId !== undefined ? input.traceId : currentTraceId();
     const origin: BatchOrigin = resolveOrigin(input.origin);
     const entry: Entry<TContent> = {
@@ -519,6 +526,20 @@ export class LucidTelescopeStore implements TelescopeStore {
       createdAt: input.createdAt !== undefined ? resolveCreatedAt(input.createdAt) : new Date(),
     };
 
+    if (this.pending.length >= MAX_PENDING_WRITES) {
+      this.dropped += 1;
+      if (!this.warnedDrop) {
+        this.warnedDrop = true;
+        console.warn(
+          `@adonis-agora/telescope: ${MAX_PENDING_WRITES} entries are waiting to be written to ` +
+            `"${this.table}"; new entries are dropped until the database catches up.`,
+        );
+      }
+      return entry;
+    }
+
+    // Serialize only after the drop check: an entry shed under overload never needs
+    // its content JSON-stringified.
     const row: TelescopeColumns = {
       id: entry.id,
       type: entry.type,
@@ -532,28 +553,18 @@ export class LucidTelescopeStore implements TelescopeStore {
       created_at: entry.createdAt.getTime(),
     };
 
-    if (this.pending.length >= MAX_PENDING_WRITES) {
-      this.dropped += 1;
-      if (!this.warnedDrop) {
-        this.warnedDrop = true;
-        console.warn(
-          `@adonis-agora/telescope: ${MAX_PENDING_WRITES} entries are waiting to be written to ` +
-            `"${this.table}"; new entries are dropped until the database catches up.`,
-        );
-      }
-      return entry;
-    }
-
     try {
-      await new Promise<void>((resolve, reject) => {
+      const persisted = await new Promise<Entry | undefined>((resolve, reject) => {
         this.pending.push({
           row,
           bytes: row.content.length + row.tags.length,
+          idempotent: input.id !== undefined,
           resolve,
           reject,
         });
         this.scheduleDrain();
       });
+      return (persisted as Entry<TContent> | undefined) ?? entry;
     } catch (error) {
       // A given id already stored: the same entry again (a retried send), stored once.
       if (input.id !== undefined && isDuplicateKey(error)) {
@@ -561,7 +572,6 @@ export class LucidTelescopeStore implements TelescopeStore {
       }
       throw error;
     }
-    return entry;
   }
 
   /** Entries dropped because the write buffer was full. */
@@ -576,15 +586,36 @@ export class LucidTelescopeStore implements TelescopeStore {
 
   get(id: string): Promise<Entry | null> {
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       const row = await this.db.from(this.table).where('id', id).first();
       return row ? hydrate(row as unknown as TelescopeColumns) : null;
     });
   }
 
+  /**
+   * The stored entries for these ids — see {@link TelescopeStore.getMany}. Chunked so a large
+   * list stays under every dialect's bind limit; unknown ids are simply absent from the result.
+   */
+  getMany(ids: string[]): Promise<Entry[]> {
+    return runAsTelescopeWork(async () => {
+      if (!this.initialized) await this.init();
+      if (ids.length === 0) return [];
+      const unique = [...new Set(ids)];
+      const entries: Entry[] = [];
+      for (let i = 0; i < unique.length; i += GET_MANY_CHUNK) {
+        const rows = await this.db
+          .from(this.table)
+          .whereIn('id', unique.slice(i, i + GET_MANY_CHUNK))
+          .select('*');
+        for (const row of rows) entries.push(hydrate(row as unknown as TelescopeColumns));
+      }
+      return entries;
+    });
+  }
+
   list(query: EntryQuery = {}): Promise<Entry[]> {
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       let builder = this.db.from(this.table);
       if (query.type !== undefined) builder = builder.where('type', query.type);
       if (query.familyHash !== undefined) builder = builder.where('family_hash', query.familyHash);
@@ -684,12 +715,96 @@ export class LucidTelescopeStore implements TelescopeStore {
   }
 
   /**
+   * The compact facts Pulse's request cards read — see {@link TelescopeStore.listRequestFacts}.
+   * Reads only `family_hash`, `duration_ms`, `tags` and the three content fields (`method`,
+   * `url`, `status`), newest first, and derives the route/user label here so the full row is
+   * never hydrated. Falls back to parsing `content` when this client cannot extract JSON fields.
+   */
+  listRequestFacts(query: RequestPulseQuery): Promise<RequestPulseFact[]> {
+    return runAsTelescopeWork(async () => {
+      if (!this.initialized) await this.init();
+      const limit = Math.max(0, Math.floor(query.limit));
+      if (limit === 0) return [];
+      let builder = this.db
+        .from(this.table)
+        .where('type', EntryType.Request)
+        .where('created_at', '>', query.after.getTime())
+        .where('created_at', '<=', query.before.getTime());
+      const scoped = withTagGroups(builder, query.tagGroups);
+      if (scoped === null) return [];
+      builder = scoped;
+
+      const rawMethod = this.db.raw;
+      const extraction = jsonFieldsSql(dialectOf(this.db), REQUEST_FACT_FIELDS);
+      if (extraction === null || typeof rawMethod !== 'function') {
+        const rows = (await builder
+          .orderBy('created_at', 'desc')
+          .orderBy('sequence', 'desc')
+          .limit(limit)
+          .select('family_hash', 'duration_ms', 'tags', 'content')) as unknown as Array<{
+          family_hash: string | null;
+          duration_ms: unknown;
+          tags: string;
+          content: string;
+        }>;
+        return rows.map((row) => {
+          const content = parseJson(row.content);
+          const record =
+            typeof content === 'object' && content !== null
+              ? (content as Record<string, unknown>)
+              : null;
+          return requestPulseFactOf(
+            row.family_hash,
+            durationMsOf(row.duration_ms),
+            row.tags,
+            record?.method,
+            record?.url,
+            record?.status,
+          );
+        });
+      }
+
+      const raw = rawMethod.bind(this.db);
+      const rows = (await builder
+        .orderBy('created_at', 'desc')
+        .orderBy('sequence', 'desc')
+        .limit(limit)
+        .select(
+          'family_hash',
+          'duration_ms',
+          'tags',
+          raw(`${extraction.sql} AS request_facts`, extraction.bindings),
+        )) as unknown as Array<{
+        family_hash: string | null;
+        duration_ms: unknown;
+        tags: string;
+        request_facts: string | null | undefined;
+      }>;
+      return rows.map((row) => {
+        const parsed =
+          row.request_facts === null || row.request_facts === undefined
+            ? null
+            : parseJson(String(row.request_facts));
+        const values = Array.isArray(parsed) ? parsed : [];
+        return requestPulseFactOf(
+          row.family_hash ?? null,
+          durationMsOf(row.duration_ms),
+          row.tags,
+          values[0],
+          values[1],
+          values[2],
+        );
+      });
+    });
+  }
+
+  /**
    * The slowest entries of a window — see {@link TelescopeStore.listSlowest}. Ordered in
    * SQL, so one page of rows leaves the database whatever the window holds.
    */
   listSlowest(query: SlowestQuery): Promise<Entry[]> {
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       const limit = Math.max(0, Math.floor(query.limit));
       if (limit === 0) return [];
       let builder = this.db
@@ -718,7 +833,7 @@ export class LucidTelescopeStore implements TelescopeStore {
    */
   listDurations(query: DurationQuery): Promise<DurationRow[]> {
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       const limit = Math.max(0, Math.floor(query.limit));
       const prefixes = query.familyPrefixes;
       if (limit === 0 || (prefixes !== undefined && prefixes.length === 0)) return [];
@@ -757,7 +872,7 @@ export class LucidTelescopeStore implements TelescopeStore {
    */
   countTraceRepeats(query: TraceRepeatQuery): Promise<TraceRepeatRow[]> {
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       const minCount = Math.max(1, Math.floor(query.minCount));
       let builder = this.db
         .from(this.table)
@@ -842,7 +957,7 @@ export class LucidTelescopeStore implements TelescopeStore {
    */
   listTraceIds(query: TraceIdQuery): Promise<TraceIdRow[]> {
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       let builder = this.db.from(this.table);
       if (query.before !== undefined)
         builder = builder.where('created_at', '<', query.before.getTime());
@@ -881,7 +996,7 @@ export class LucidTelescopeStore implements TelescopeStore {
    */
   pageTraceIds(query: TracePageQuery): Promise<TraceIdRow[]> {
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       const size = Math.max(0, Math.floor(query.size));
       if (size === 0) return [];
       if (query.tagGroups?.some((group) => group.length === 0)) return [];
@@ -989,7 +1104,7 @@ export class LucidTelescopeStore implements TelescopeStore {
    */
   countByBucket(query: BucketCountQuery): Promise<BucketCountRow[]> {
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       const startMs = query.after.getTime();
       const bucketMs = Math.max(1, Math.floor(query.bucketMs));
 
@@ -1049,7 +1164,7 @@ export class LucidTelescopeStore implements TelescopeStore {
    */
   countFamilies(query: FamilyCountQuery): Promise<KeyCountRow[]> {
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       const limit = Math.max(0, Math.floor(query.limit));
       if (limit === 0) return [];
       let builder = this.db
@@ -1080,7 +1195,7 @@ export class LucidTelescopeStore implements TelescopeStore {
    */
   countTags(query: TagCountQuery): Promise<KeyCountRow[]> {
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       const limit = Math.max(0, Math.floor(query.limit));
       if (limit === 0) return [];
       const tally = new Map<string, { count: number; newest: RowPosition }>();
@@ -1122,7 +1237,7 @@ export class LucidTelescopeStore implements TelescopeStore {
 
   count(): Promise<number> {
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       const rows = await this.db.from(this.table).count('*', 'total');
       return toInt(rows[0]?.total);
     });
@@ -1136,7 +1251,7 @@ export class LucidTelescopeStore implements TelescopeStore {
   prune(olderThan: Date, keepLast?: number): Promise<number> {
     if (this.readOnly) return Promise.reject(new Error(READ_ONLY_STORE_ERROR));
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       const cutoff = olderThan.getTime();
       // With `keepLast`, the doomed rows end at the first one past the newest
       // `keepLast` of those older than the cutoff.
@@ -1176,7 +1291,7 @@ export class LucidTelescopeStore implements TelescopeStore {
   clear(): Promise<void> {
     if (this.readOnly) return Promise.reject(new Error(READ_ONLY_STORE_ERROR));
     return runAsTelescopeWork(async () => {
-      await this.init();
+      if (!this.initialized) await this.init();
       await this.flush();
       await this.db.from(this.table).whereRaw('1 = 1').delete();
     });
@@ -1285,6 +1400,42 @@ export class LucidTelescopeStore implements TelescopeStore {
         batch[0]!.reject(error);
         return;
       }
+      // A retried idempotent send can collide on any row of the batch, which makes the
+      // whole multi-row INSERT fail. Resolve the already-stored rows in ONE select and
+      // insert the rest in one statement instead of replaying every row one by one
+      // (which cost two sequential queries per duplicate).
+      if (isDuplicateKey(error)) {
+        const stored = await this.resolveStoredIds(batch);
+        if (stored !== null) {
+          const remaining: PendingWrite[] = [];
+          for (const write of batch) {
+            const existing = write.idempotent ? stored.get(write.row.id) : undefined;
+            if (existing !== undefined) write.resolve(existing);
+            else remaining.push(write);
+          }
+          if (remaining.length === 0) return;
+          try {
+            await this.db
+              .table(this.table)
+              .insert(remaining.map((write) => write.row as unknown as Record<string, unknown>));
+            for (const write of remaining) write.resolve();
+            return;
+          } catch {
+            // Still failing (a race duplicate or a row the DB rejects): isolate per row.
+          }
+          for (const write of remaining) {
+            try {
+              await this.db
+                .table(this.table)
+                .insert(write.row as unknown as Record<string, unknown>);
+              write.resolve();
+            } catch (rowError) {
+              write.reject(rowError);
+            }
+          }
+          return;
+        }
+      }
     }
     for (const write of batch) {
       try {
@@ -1297,6 +1448,26 @@ export class LucidTelescopeStore implements TelescopeStore {
   }
 
   /**
+   * The already-stored entries for the idempotent rows of a failed batch, keyed by id;
+   * `null` when the lookup itself failed (fall back to the per-row retry).
+   */
+  private async resolveStoredIds(batch: PendingWrite[]): Promise<Map<string, Entry> | null> {
+    const ids = batch.filter((write) => write.idempotent).map((write) => write.row.id);
+    if (ids.length === 0) return new Map();
+    try {
+      const rows = await this.db.from(this.table).whereIn('id', ids).select('*');
+      const stored = new Map<string, Entry>();
+      for (const row of rows) {
+        const columns = row as unknown as TelescopeColumns;
+        stored.set(columns.id, hydrate(columns));
+      }
+      return stored;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Run table creation (optional) + sequence seeding once. A FAILED init is not cached
    * forever: after {@link INIT_RETRY_DELAY_MS} the next call tries again, so a transient
    * error at boot (database not reachable yet, a concurrent-DDL race with another
@@ -1305,6 +1476,7 @@ export class LucidTelescopeStore implements TelescopeStore {
    * re-issuing the DDL.
    */
   private init(): Promise<void> {
+    if (this.initialized) return Promise.resolve();
     if (
       this.ready !== null &&
       this.initFailedAt !== null &&
@@ -1315,9 +1487,12 @@ export class LucidTelescopeStore implements TelescopeStore {
     if (!this.ready) {
       this.initFailedAt = null;
       const attempt = runAsTelescopeWork(() => this.doInit());
-      this.ready = attempt;
-      attempt.catch(() => {
-        if (this.ready === attempt) this.initFailedAt = Date.now();
+      const ready = attempt.then(() => {
+        this.initialized = true;
+      });
+      this.ready = ready;
+      ready.catch(() => {
+        if (this.ready === ready) this.initFailedAt = Date.now();
       });
     }
     return this.ready;
@@ -1331,14 +1506,17 @@ export class LucidTelescopeStore implements TelescopeStore {
       await this.reconcileSchema();
     }
     // Seed the in-process counter from the persisted maximum so sequence keeps
-    // climbing monotonically across restarts.
-    const maxRow = await this.db
-      .from(this.table)
-      .orderBy('sequence', 'desc')
-      .limit(1)
-      .select('sequence');
-    const max = maxRow.length > 0 ? toInt(maxRow[0]?.sequence) : -1;
-    this.sequence = max + 1;
+    // climbing monotonically across restarts. `MAX(sequence)` needs no sort (the
+    // previous `ORDER BY sequence DESC LIMIT 1` scanned and sorted the whole table).
+    const dialect = dialectOf(this.db);
+    const table = qualifiedSql(this.tableName, this.schema, dialect);
+    const rows = rowsOf(
+      await this.db.rawQuery(
+        `SELECT MAX(${quoteIdentifier('sequence', dialect)}) AS max_sequence FROM ${table}`,
+      ),
+    );
+    const raw = rows[0]?.max_sequence ?? rows[0]?.MAX_SEQUENCE;
+    this.sequence = raw === null || raw === undefined ? 0 : toInt(raw) + 1;
   }
 
   /**
@@ -1470,12 +1648,24 @@ function parseJson(text: string): unknown {
 
 function parseTags(text: string): string[] {
   const parsed = parseJson(text);
-  return Array.isArray(parsed) ? parsed.filter((t): t is string => typeof t === 'string') : [];
+  if (!Array.isArray(parsed)) return [];
+  // The stored tags are almost always a plain string[]; only filter (allocating a
+  // second array) when a row actually carries a non-string element.
+  for (let index = 0; index < parsed.length; index++) {
+    if (typeof parsed[index] !== 'string') {
+      return parsed.filter((tag): tag is string => typeof tag === 'string');
+    }
+  }
+  return parsed as string[];
 }
 
 /** A content field `contentFields` may name: a plain identifier, safe in a JSON path. */
 const CONTENT_FIELD = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+/** Ids per `whereIn` in {@link LucidTelescopeStore.getMany}. */
+const GET_MANY_CHUNK = 500;
+/** The content fields {@link LucidTelescopeStore.listRequestFacts} projects. */
+const REQUEST_FACT_FIELDS = ['method', 'url', 'status'] as const;
 /** Trace ids per `whereIn` when summing durations without `sum()`. */
 const TRACE_ID_CHUNK = 500;
 /** First batch of the traces walk is `size * 30` rows within these bounds; each next batch doubles, up to the max. */
@@ -1512,6 +1702,40 @@ function jsonFieldSql(
 }
 
 /**
+ * SQL giving one JSON array text with the values of `fields` (in order) in `dialect`, or `null`
+ * where this dialect has no single-expression array form (the caller falls back to `content`).
+ * Absent and JSON-null fields both become JSON null, which is enough for request facts.
+ */
+function jsonFieldsSql(
+  dialect: string | undefined,
+  fields: readonly string[],
+): { sql: string; bindings: unknown[] } | null {
+  if (fields.length === 0) return null;
+  if (dialect === 'postgres') {
+    const args = fields.map(() => '??::json -> ?').join(', ');
+    return {
+      sql: `json_build_array(${args})::text`,
+      bindings: fields.flatMap((field) => ['content', field]),
+    };
+  }
+  if (isMysql(dialect)) {
+    const args = fields.map(() => 'JSON_EXTRACT(??, ?)').join(', ');
+    return {
+      sql: `CAST(JSON_ARRAY(${args}) AS CHAR)`,
+      bindings: fields.flatMap((field) => ['content', `$.${field}`]),
+    };
+  }
+  if (dialect === 'better-sqlite3' || dialect === 'sqlite3' || dialect === 'libsql') {
+    const paths = fields.map(() => '?').join(', ');
+    return {
+      sql: `json_extract(??, ${paths})`,
+      bindings: ['content', ...fields.map((field) => `$.${field}`)],
+    };
+  }
+  return null;
+}
+
+/**
  * `builder` narrowed to rows carrying, for each group, one of its tags (the quoted-token
  * match `list` uses for `tag` / `anyTags`), or `null` when a group is empty (nothing matches).
  */
@@ -1528,6 +1752,46 @@ function withTagGroups(
     scoped = scoped.whereRaw(`(${clauses})`, bindings);
   }
   return scoped;
+}
+
+function durationMsOf(value: unknown): number | null {
+  return value === null || value === undefined ? null : toInt(value);
+}
+
+/** The first `user:<id>` label of a stored tags JSON text, or `null`. */
+function userFromTagsText(tagsText: string): string | null {
+  const parsed = parseJson(tagsText);
+  if (!Array.isArray(parsed)) return null;
+  for (const tag of parsed) {
+    if (typeof tag === 'string' && tag.startsWith('user:')) return tag.slice('user:'.length);
+  }
+  return null;
+}
+
+/** Build one {@link RequestPulseFact} from the row's scalar columns and projected content fields. */
+function requestPulseFactOf(
+  familyHash: string | null,
+  durationMs: number | null,
+  tagsText: string,
+  method: unknown,
+  url: unknown,
+  status: unknown,
+): RequestPulseFact {
+  const route =
+    familyHash !== null
+      ? familyHash
+      : typeof url !== 'string'
+        ? null
+        : typeof method === 'string'
+          ? `${method} ${url}`
+          : url;
+  return {
+    durationMs,
+    familyHash,
+    route,
+    status: typeof status === 'number' ? status : null,
+    user: userFromTagsText(tagsText),
+  };
 }
 
 /** A numeric aggregate (`SUM` comes back as a string from pg / mysql), `0` when absent. */

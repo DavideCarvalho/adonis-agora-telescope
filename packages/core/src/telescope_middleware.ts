@@ -112,20 +112,21 @@ export default class TelescopeMiddleware {
       return next();
     }
 
+    // Read the url once for all the skip checks below (the recording path re-reads it).
+    const url = ctx.request.url();
     // The console does not measure itself. Its aggregation endpoints are among the
     // slowest the process serves — that is their job — so opening the Overview or
     // Pulse recorded two more slow requests into the APP's ranking and p99. Opt back in with `recordOwnRequests: true` in config/telescope_ui.ts.
-    if (runtime.selfPath !== null && isUnder(ctx.request.url(), runtime.selfPath)) {
+    if (runtime.selfPath !== null && isUnder(url, runtime.selfPath)) {
       return next();
     }
     // A kubelet or uptime monitor probing every few seconds is not the app's traffic.
-    if (
-      runtime.probePaths.size > 0 &&
-      runtime.probePaths.has(ctx.request.url().split('?')[0] ?? '')
-    ) {
-      return next();
+    if (runtime.probePaths.size > 0) {
+      const query = url.indexOf('?');
+      const path = query === -1 ? url : url.slice(0, query);
+      if (runtime.probePaths.has(path)) return next();
     }
-    if (isIgnoredRequestPath(ctx.request.url(), runtime.ignoreRequestPaths)) {
+    if (isIgnoredRequestPath(url, runtime.ignoreRequestPaths)) {
       return next();
     }
 

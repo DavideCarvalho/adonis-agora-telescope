@@ -107,8 +107,18 @@ function sanitizeUrl(rawUrl: string): { url: string; host: string | null } {
     const host = parsed.host;
     parsed.username = '';
     parsed.password = '';
-    for (const key of [...parsed.searchParams.keys()]) {
-      if (SENSITIVE_PARAM.test(key)) parsed.searchParams.set(key, REDACTED);
+    if (parsed.search !== '') {
+      // Scan without mutating first; only allocate the key list when something actually
+      // needs masking (the common URL carries no sensitive parameter).
+      let sensitive: string[] | null = null;
+      for (const key of parsed.searchParams.keys()) {
+        if (!SENSITIVE_PARAM.test(key)) continue;
+        if (sensitive === null) sensitive = [];
+        if (!sensitive.includes(key)) sensitive.push(key);
+      }
+      if (sensitive !== null) {
+        for (const key of sensitive) parsed.searchParams.set(key, REDACTED);
+      }
     }
     return { url: parsed.toString(), host };
   } catch {
@@ -247,7 +257,11 @@ export class HttpClientWatcher {
 
       const { method, url, host } = describeRequest(input, init);
       // An ignored host is passed straight through, unrecorded and un-timed.
-      if (host !== null && watcher.ignoreHosts.has(host.toLowerCase())) {
+      if (
+        host !== null &&
+        watcher.ignoreHosts.size > 0 &&
+        watcher.ignoreHosts.has(host.toLowerCase())
+      ) {
         return fetchImpl(input, init);
       }
 
@@ -291,7 +305,13 @@ export class HttpClientWatcher {
    * and never throws. Honours `ignoreHosts` and the overload-shed flag.
    */
   record(call: OutgoingCall): void {
-    if (call.host !== null && this.ignoreHosts.has(call.host.toLowerCase())) return;
+    if (
+      call.host !== null &&
+      this.ignoreHosts.size > 0 &&
+      this.ignoreHosts.has(call.host.toLowerCase())
+    ) {
+      return;
+    }
     safeRecord(() => buildHttpClientEntry(call, this.slowMs), 'HttpClientWatcher');
   }
 }

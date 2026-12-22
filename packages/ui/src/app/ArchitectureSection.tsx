@@ -508,12 +508,14 @@ function Details({
 
 // ── graph ───────────────────────────────────────────────────────────────────
 
+const EMPTY_LIST: never[] = [];
+
 function ArchitectureGraph({ view, layers }: { view: ArchitectureView; layers: Layers }) {
   const [selection, setSelection] = useState<Selection>(null);
   const { theme } = useTheme();
   const links = useMemo(() => buildLinks(view, layers), [view, layers]);
-  const infra = layers.infra ? (view.infra ?? []) : [];
-  const uses = layers.infra ? (view.uses ?? []) : [];
+  const infra = layers.infra ? (view.infra ?? EMPTY_LIST) : EMPTY_LIST;
+  const uses = layers.infra ? (view.uses ?? EMPTY_LIST) : EMPTY_LIST;
   const placed = useMemo(
     () => layoutGraph(view.apps, links, infra, uses),
     [view.apps, links, infra, uses],
@@ -666,7 +668,10 @@ export function ArchitectureSection() {
   const state = useArchitecture(windowKey as ArchitectureWindow);
   const { reload } = state;
   useEffect(() => {
-    const timer = setInterval(reload, REFRESH_MS);
+    const timer = setInterval(() => {
+      // Do not poll the aggregation endpoint while the tab is hidden.
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') reload();
+    }, REFRESH_MS);
     return () => clearInterval(timer);
   }, [reload]);
   const layers = useMemo(() => parseLayers(rawLayers), [rawLayers]);

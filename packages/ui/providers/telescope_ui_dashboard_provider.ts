@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
+import { gzip as gzipCallback } from 'node:zlib';
 import { getTelescopeRuntime, resolveConfig as resolveCoreConfig } from '@adonis-agora/telescope';
 import {
   type AuthorizeHook,
@@ -65,11 +68,26 @@ import {
 /** Telescope's id in the `'agora.consoles'` registry. */
 const CONSOLE_ID = 'telescope';
 
+const gzip = promisify(gzipCallback);
+
+/** Extensions worth gzipping; images/fonts are already compressed. */
+const COMPRESSIBLE_EXTENSIONS = new Set(['js', 'mjs', 'css', 'svg', 'json', 'map', 'txt', 'html']);
+
+interface CachedAsset {
+  raw: Buffer;
+  etag: string;
+  /** Lazily-computed gzip body, shared across requests. */
+  gzipBody?: Buffer;
+  gzipPromise?: Promise<Buffer>;
+}
+
 export default class TelescopeUiDashboardProvider {
   constructor(protected app: ApplicationService) {}
 
   /** The built SPA directory (`dist/spa`) as a `file://` URL, next to this compiled provider. */
   private spaDirUrl = new URL('../spa/', import.meta.url);
+  /** Content-hashed Vite assets, read from disk once and served from memory. */
+  private assetCache = new Map<string, CachedAsset>();
 
   async boot() {
     const uiSource = this.app.config.get<TelescopeUiConfig | undefined>('telescope_ui', undefined);
@@ -126,7 +144,9 @@ export default class TelescopeUiDashboardProvider {
     });
     router.get(`${apiBase}/consoles/search`, async (ctx) => {
       if (!(await enforceGuard(ctx as unknown as UiHttpContext, guard))) return;
-      const q = ctx.request.input('q', '');
+      // `search=` is the filter-wire spelling; the shared console switcher still sends `?q=`.
+      const search = ctx.request.qs().search;
+      const q = typeof search === 'string' ? search : ctx.request.input('q', '');
       const body = await searchConsoles(
         await readAgoraConsoles(this.app),
         CONSOLE_ID,
@@ -274,10 +294,39 @@ export default class TelescopeUiDashboardProvider {
     config: ResolvedTelescopeDashboardConfig,
   ): Promise<void> {
     const filename = segments[segments.length - 1] ?? 'index.html';
+    const relative = segments.join('/');
+    // Vite content-hashes everything under `assets/`: safe to cache forever.
+    const hashed = segments[0] === 'assets';
     try {
-      const buffer = await readFile(new URL(segments.join('/'), this.spaDirUrl));
+      const asset = await this.loadAsset(relative, hashed);
+      const ext = filename.includes('.')
+        ? filename.slice(filename.lastIndexOf('.') + 1).toLowerCase()
+        : '';
+      const compressible = COMPRESSIBLE_EXTENSIONS.has(ext);
+      const acceptEncoding = headerValue(ctx.request.header('accept-encoding')) ?? '';
+      const useGzip = compressible && /\bgzip\b/i.test(acceptEncoding);
+
+      let body = asset.raw;
+      let etag = asset.etag;
+      if (useGzip) {
+        body = await this.gzipAsset(asset);
+        etag = `${asset.etag.slice(0, -1)}-gzip"`;
+        ctx.response.header('content-encoding', 'gzip');
+      }
       ctx.response.header('content-type', contentTypeFor(filename));
-      ctx.response.send(buffer);
+      ctx.response.header(
+        'cache-control',
+        hashed ? 'private, max-age=31536000, immutable' : 'private, no-cache',
+      );
+      if (compressible) ctx.response.header('vary', 'accept-encoding');
+      ctx.response.header('etag', etag);
+
+      const ifNoneMatch = headerValue(ctx.request.header('if-none-match'));
+      if (ifNoneMatch !== undefined && etagMatches(ifNoneMatch, etag)) {
+        ctx.response.status(304).send(null);
+        return;
+      }
+      ctx.response.send(body);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         await this.sendIndex(ctx, mount, apiBase, config);
@@ -286,6 +335,44 @@ export default class TelescopeUiDashboardProvider {
       throw error;
     }
   }
+
+  /** Read an asset, caching content-hashed assets (and only those) in memory. */
+  private async loadAsset(relative: string, cache: boolean): Promise<CachedAsset> {
+    if (cache) {
+      const cached = this.assetCache.get(relative);
+      if (cached !== undefined) return cached;
+    }
+    const raw = await readFile(new URL(relative, this.spaDirUrl));
+    const etag = `"${raw.byteLength.toString(16)}-${createHash('sha1').update(raw).digest('base64url')}"`;
+    const asset: CachedAsset = { raw, etag };
+    if (cache) this.assetCache.set(relative, asset);
+    return asset;
+  }
+
+  /** Lazily gzip an asset once; concurrent first requests share the same promise. */
+  private gzipAsset(asset: CachedAsset): Promise<Buffer> {
+    if (asset.gzipBody !== undefined) return Promise.resolve(asset.gzipBody);
+    asset.gzipPromise ??= gzip(asset.raw).then((body) => {
+      asset.gzipBody = body;
+      return body;
+    });
+    return asset.gzipPromise;
+  }
+}
+
+/** First value of a header that may be a string or a string array. */
+function headerValue(value: string | string[] | undefined): string | undefined {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0];
+  return undefined;
+}
+
+/** Whether an `If-None-Match` header lists `etag` (or `*`). */
+function etagMatches(header: string, etag: string): boolean {
+  return header
+    .split(',')
+    .map((tag) => tag.trim())
+    .some((tag) => tag === '*' || tag === etag || tag === `W/${etag}`);
 }
 
 /**

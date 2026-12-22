@@ -157,11 +157,11 @@ Source: `docs/concepts/protection.mdx` (Pausing on purpose).
 ### Pattern 5 — a custom store
 
 Implement the six required methods (`record`/`get`/`list`/`count`/`prune`/`clear`)
-and pass an instance as `store` — add the optional fast paths (`pageTraceIds`, `listTraceIds`,
-`countByBucket`, `countFamilies`, `countTags`, `listSlowest`, `countTraceRepeats`,
-`listDurations`; set
-`honorsTagGroups` only if they filter by `tagGroups`) when you can, or decorators and the
-dashboard fall back to a full scan. Three
+and pass an instance as `store` — add the optional fast paths (`getMany`, `pageTraceIds`,
+`listTraceIds`, `countByBucket`, `countFamilies`, `countTags`, `listRequestFacts`,
+`listSlowest`, `countTraceRepeats`, `listDurations`; set `honorsTagGroups` only if they
+filter by `tagGroups`) when you can, or decorators and the dashboard fall back to a full
+scan. Three
 responsibilities are easy to miss: `record` must resolve `traceId`/`origin`,
 `record` must keep a given `id`/`createdAt` via `resolveEntryId` /
 `resolveCreatedAt` (a missing, invalid or >5min-future time becomes now; an id
@@ -197,7 +197,7 @@ export class MongoTelescopeStore implements TelescopeStore {
                                contentText: JSON.stringify(entry.content) }) // search target
     return entry
   }
-  /* get / list / count / prune(olderThan, keepLast?) / clear + optional pageTraceIds/listTraceIds/countByBucket/countFamilies/countTags/listSlowest/countTraceRepeats/listDurations */
+  /* get / list / count / prune(olderThan, keepLast?) / clear + optional getMany/pageTraceIds/listTraceIds/countByBucket/countFamilies/countTags/listRequestFacts/listSlowest/countTraceRepeats/listDurations */
 }
 
 // config/telescope.ts

@@ -5,6 +5,7 @@ import {
   formatDuration,
   formatPercent,
   formatRelative,
+  formatTime,
   formatWindow,
   truncate,
 } from './format.js';
@@ -78,5 +79,15 @@ describe('formatDateTime', () => {
     expect(formatDateTime(null)).toBe('—');
     expect(formatDateTime(undefined)).toBe('—');
     expect(formatDateTime('nope')).toBe('—');
+  });
+});
+
+describe('formatTime', () => {
+  it('renders the local wall-clock time, or an empty string', () => {
+    const iso = '2026-11-15T12:00:00.000Z';
+    expect(formatTime(iso)).toBe(new Date(iso).toLocaleTimeString());
+    expect(formatTime(null)).toBe('');
+    expect(formatTime(undefined)).toBe('');
+    expect(formatTime('nope')).toBe('');
   });
 });

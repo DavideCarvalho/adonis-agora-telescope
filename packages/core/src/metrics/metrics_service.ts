@@ -22,7 +22,12 @@ import {
   bucketTimeseriesFromCounts,
   type TimeseriesReport,
 } from './timeseries.js';
-import { summarizeTraces, type TraceSummary } from './traces.js';
+import {
+  asRequestLabel,
+  asRequestUserLabel,
+  summarizeTraces,
+  type TraceSummary,
+} from './traces.js';
 import { buildWaterfall, type Waterfall } from './waterfall.js';
 
 const DEFAULT_BUCKETS = 60;
@@ -120,9 +125,10 @@ export class MetricsService {
     // Histogram-based percentile estimate over the windowed durations — the
     // storage-agnostic stand-in for the NestJS rollup fast path. count/max/slow
     // stay raw-derived inside summarizeStats.
-    const durations = entries
-      .map((entry) => entry.durationMs)
-      .filter((d): d is number => typeof d === 'number');
+    const durations: number[] = [];
+    for (const entry of entries) {
+      if (typeof entry.durationMs === 'number') durations.push(entry.durationMs);
+    }
     const latencyPercentiles = estimateLatencyPercentiles(durations);
 
     const result = summarizeStats({
@@ -146,11 +152,15 @@ export class MetricsService {
    * its newest entry, which a content-less scan returned without the SQL.
    */
   private async labelFamilies(families: FamilyLatency[], entries: Entry[]): Promise<void> {
+    const needed = new Set(families.map((family) => family.familyHash));
     const newest = new Map<string, Entry>();
     for (const entry of entries) {
-      if (entry.familyHash !== null && !newest.has(entry.familyHash)) {
-        newest.set(entry.familyHash, entry);
-      }
+      const familyHash = entry.familyHash;
+      if (familyHash === null || newest.has(familyHash) || !needed.has(familyHash)) continue;
+      newest.set(familyHash, entry);
+      // Entries are newest-first, so the first hit per family is its newest; once
+      // every returned family has one, there is nothing left to look for.
+      if (newest.size === needed.size) break;
     }
     await Promise.all(
       families.map(async (family) => {
@@ -307,16 +317,88 @@ export class MetricsService {
 
   /**
    * Summaries of these traces, in this order, from their entries: one `trace_id IN (...)` read.
-   * Only `method`, `url` and `user` of the content are read (the request label and user of the
-   * summary); a store that cannot project content returns all of it, to the same effect.
+   * Only request labels (`method`/`url`) and users are read from content; a store that can fetch
+   * entries by id ({@link TelescopeStore.getMany}) gets the trace entries WITHOUT content and
+   * then hydrates only the newest request entries needed for each trace's labels. Any other
+   * store falls back to projecting `method`, `url` and `user` in the single list read.
    */
   private async summarizeTraceIds(rows: TraceIdRow[]): Promise<TraceSummary[]> {
     if (rows.length === 0) return [];
+    const traceIds = rows.map((row) => row.traceId);
+    if (typeof this.store.getMany !== 'function') {
+      const entries = await this.store.list({
+        traceIds,
+        size: this.scanCap,
+        contentFields: TRACE_SUMMARY_FIELDS,
+      });
+      return this.orderTraceSummaries(rows, entries);
+    }
+
     const entries = await this.store.list({
-      traceIds: rows.map((row) => row.traceId),
+      traceIds,
       size: this.scanCap,
-      contentFields: TRACE_SUMMARY_FIELDS,
+      omitContent: true,
     });
+
+    // Request entries per trace in list order (newest-first). A trace's labels come from the
+    // newest request that carries a url and the newest one that carries a user — not always
+    // the same entry, so walk older requests until both are found.
+    interface TraceLabels {
+      entries: Entry[];
+      index: number;
+      rootDone: boolean;
+      userDone: boolean;
+    }
+    const states = new Map<string, TraceLabels>();
+    for (const entry of entries) {
+      if (entry.type !== EntryType.Request || entry.traceId === null) continue;
+      let state = states.get(entry.traceId);
+      if (state === undefined) {
+        state = { entries: [], index: 0, rootDone: false, userDone: false };
+        states.set(entry.traceId, state);
+      }
+      state.entries.push(entry);
+    }
+
+    const fetched = new Map<string, unknown>();
+    for (;;) {
+      const idsToFetch: string[] = [];
+      for (const state of states.values()) {
+        while (state.index < state.entries.length && !(state.rootDone && state.userDone)) {
+          const entry = state.entries[state.index]!;
+          if (entry.content === null && !fetched.has(entry.id)) {
+            idsToFetch.push(entry.id);
+            break;
+          }
+          const content = entry.content !== null ? entry.content : fetched.get(entry.id);
+          if (!state.rootDone) {
+            if (asRequestLabel(content) !== undefined) state.rootDone = true;
+          }
+          if (!state.userDone) {
+            if (asRequestUserLabel(content) !== undefined) state.userDone = true;
+          }
+          state.index += 1;
+        }
+      }
+      if (idsToFetch.length === 0) break;
+      const stored = await this.store.getMany(idsToFetch);
+      for (const entry of stored) fetched.set(entry.id, entry.content);
+      // An id that vanished between the two reads still advances the walk instead of retrying.
+      for (const id of idsToFetch) if (!fetched.has(id)) fetched.set(id, null);
+    }
+
+    const hydrated =
+      fetched.size === 0
+        ? entries
+        : entries.map((entry) =>
+            entry.content === null && fetched.has(entry.id)
+              ? { ...entry, content: fetched.get(entry.id) }
+              : entry,
+          );
+    return this.orderTraceSummaries(rows, hydrated);
+  }
+
+  private orderTraceSummaries(rows: TraceIdRow[], entries: Entry[]): TraceSummary[] {
     const byId = new Map(
       summarizeTraces(entries, { limit: rows.length }).map((summary) => [summary.traceId, summary]),
     );
@@ -429,14 +511,23 @@ export class MetricsService {
     after: Date,
   ): Promise<{ entries: Entry[]; truncated: boolean }> {
     if (!isExceptionType(type)) {
-      // Request status and cache operations are read from content; every other type's
-      // stats come from the scalar columns (query families are labelled afterwards).
-      const omitContent = type !== EntryType.Request && type !== EntryType.Cache;
-      return this.collect({ type, after, omitContent });
+      // Request stats only read `status`, so project that one field. Cache stats
+      // need `operation`/`key` and its content is tiny — reading the whole content
+      // is cheaper than two JSON extracts. Every other type's stats come from the
+      // scalar columns (query families are labelled afterwards by id).
+      if (type === EntryType.Request) {
+        return this.collect({ type, after, contentFields: STATS_REQUEST_FIELDS });
+      }
+      if (type === EntryType.Cache) {
+        return this.collect({ type, after });
+      }
+      return this.collect({ type, after, omitContent: true });
     }
 
     const results = await Promise.all(
-      EXCEPTION_ENTRY_TYPES.map((exceptionType) => this.collect({ type: exceptionType, after })),
+      EXCEPTION_ENTRY_TYPES.map((exceptionType) =>
+        this.collect({ type: exceptionType, after, contentFields: STATS_EXCEPTION_FIELDS }),
+      ),
     );
     return {
       entries: results.flatMap((result) => result.entries),
@@ -444,6 +535,10 @@ export class MetricsService {
     };
   }
 }
+
+/** The content fields each stats path actually reads (projected by stores that can). */
+const STATS_REQUEST_FIELDS = ['status'];
+const STATS_EXCEPTION_FIELDS = ['name', 'message'];
 
 /** A row count in `[1, max]`; a non-finite value falls back to `max`. */
 function clampCount(value: number, max: number): number {

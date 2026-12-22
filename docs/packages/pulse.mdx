@@ -148,14 +148,15 @@ newest 50,000 entries of the window. Either way `truncated: true` says a cap was
 When both the UI and Pulse are enabled, the UI provider registers:
 
 ```
-GET <path>/api/metrics/pulse?windowMs=<ms>
+GET <path>/api/metrics/pulse?filter[windowMs]=<ms>
 ```
 
 behind the dashboard [auth guard](/docs/telescope/dashboard/auth), returning the same
-`PulseSummary`. The `windowMs` query param overrides the configured window for that request.
-`cards=requests,nPlusOne,…` computes only those of the configured cards, which skips the reads
-the others need (the console's Overview asks for the cards it shows). The others come back
-empty.
+`PulseSummary`. The `filter[windowMs]` option overrides the configured window for that request.
+`filter[cards]=requests,nPlusOne,…` (or repeated `filter[cards][]=…`) computes only those of the
+configured cards, which skips the reads the others need (the console's Overview asks for the
+cards it shows). The others come back empty. The legacy flat `?windowMs=`, `?topN=` and `?cards=`
+params are still read for 1.x compatibility and are removed next iteration.
 The bundled [dashboard SPA](/docs/telescope/packages/telescope-ui) renders it as the **Pulse**
 section; the [`telescope_get_health` MCP tool](/docs/telescope/packages/mcp) returns it to a coding agent.
 

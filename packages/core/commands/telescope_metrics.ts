@@ -1,5 +1,11 @@
 import { args, flags } from '@adonisjs/core/ace';
-import { CliUsageError, intFlag, TelescopeCommand, WindowCommand } from './shared.js';
+import {
+  CliUsageError,
+  endpointFilter,
+  intFlag,
+  TelescopeCommand,
+  WindowCommand,
+} from './shared.js';
 
 /** `telescope:traces:list`: the console's Traces list, most recently active first. */
 export class TelescopeTracesList extends TelescopeCommand {
@@ -93,7 +99,7 @@ export class TelescopeTracesNPlusOne extends TelescopeCommand {
     const threshold = intFlag(this.threshold, 'threshold');
     const body = await this.handle(
       (ctx) => apis.api.metricsNPlusOne(ctx, this.traceId),
-      threshold !== undefined ? { threshold } : {},
+      endpointFilter({ threshold }),
     );
     if (this.json) return this.printJson(body);
     const rows = body.data as Array<Record<string, unknown>>;
@@ -118,10 +124,10 @@ export class TelescopeOverviewShow extends TelescopeCommand {
   override async run() {
     const { apis } = await this.console();
     const limit = intFlag(this.limit, 'limit');
-    const body = await this.handle((ctx) => apis.api.stats(ctx), {
-      ...(limit !== undefined ? { limit } : {}),
-      ...(this.type ? { type: this.type } : {}),
-    });
+    const body = await this.handle(
+      (ctx) => apis.api.stats(ctx),
+      endpointFilter({ limit, type: this.type }),
+    );
     if (this.json) return this.printJson(body);
     this.renderObject(body.data as Record<string, unknown>);
   }
@@ -142,10 +148,10 @@ export class TelescopePulseShow extends WindowCommand {
       throw new CliUsageError('Pulse is disabled (config telescope.pulse).');
     const top = intFlag(this.top, 'top');
     const windowMs = this.windowMs();
-    const body = await this.handle((ctx) => apis.api.metricsPulse(ctx), {
-      ...(windowMs !== undefined ? { windowMs } : {}),
-      ...(top !== undefined ? { topN: top } : {}),
-    });
+    const body = await this.handle(
+      (ctx) => apis.api.metricsPulse(ctx),
+      endpointFilter({ windowMs, topN: top }),
+    );
     if (this.json) return this.printJson(body);
     this.renderObject(body.data as Record<string, unknown>, 10);
   }
@@ -167,11 +173,10 @@ export class TelescopeMetricsShow extends WindowCommand {
     const { apis } = await this.console();
     const windowMs = this.windowMs();
     const buckets = intFlag(this.buckets, 'buckets');
-    const body = await this.handle((ctx) => apis.api.metricsStats(ctx), {
-      type: this.type,
-      ...(windowMs !== undefined ? { windowMs } : {}),
-      ...(buckets !== undefined ? { buckets } : {}),
-    });
+    const body = await this.handle(
+      (ctx) => apis.api.metricsStats(ctx),
+      endpointFilter({ type: this.type, windowMs, buckets }),
+    );
     if (this.json) return this.printJson(body);
     this.renderObject(body.data as Record<string, unknown>, 10);
   }
@@ -192,11 +197,10 @@ export class TelescopeMetricsTimeseries extends WindowCommand {
     const { apis } = await this.console();
     const windowMs = this.windowMs();
     const buckets = intFlag(this.buckets, 'buckets');
-    const body = await this.handle((ctx) => apis.api.metricsTimeseries(ctx), {
-      ...(windowMs !== undefined ? { windowMs } : {}),
-      ...(buckets !== undefined ? { buckets } : {}),
-      ...(this.type ? { type: this.type } : {}),
-    });
+    const body = await this.handle(
+      (ctx) => apis.api.metricsTimeseries(ctx),
+      endpointFilter({ windowMs, buckets, type: this.type }),
+    );
     if (this.json) return this.printJson(body);
     this.renderObject(body.data as Record<string, unknown>, 100);
   }
@@ -217,11 +221,10 @@ export class TelescopeScreensList extends WindowCommand {
     const { apis } = await this.console();
     const windowMs = this.windowMs();
     const limit = intFlag(this.limit, 'limit');
-    const body = await this.handle((ctx) => apis.api.metricsScreens(ctx), {
-      ...(windowMs !== undefined ? { windowMs } : {}),
-      ...(limit !== undefined ? { limit } : {}),
-      ...(this.kind ? { kind: this.kind } : {}),
-    });
+    const body = await this.handle(
+      (ctx) => apis.api.metricsScreens(ctx),
+      endpointFilter({ windowMs, limit, kind: this.kind }),
+    );
     if (this.json) return this.printJson(body);
     const rows = body.data as Array<Record<string, unknown>>;
     this.table(
@@ -247,11 +250,10 @@ export class TelescopeAiShow extends WindowCommand {
     const windowMs = this.windowMs();
     const top = intFlag(this.top, 'top');
     const runs = intFlag(this.runs, 'runs');
-    const body = await this.handle((ctx) => apis.api.metricsAi(ctx), {
-      ...(windowMs !== undefined ? { windowMs } : {}),
-      ...(top !== undefined ? { top } : {}),
-      ...(runs !== undefined ? { runs } : {}),
-    });
+    const body = await this.handle(
+      (ctx) => apis.api.metricsAi(ctx),
+      endpointFilter({ windowMs, top, runs }),
+    );
     if (this.json) return this.printJson(body);
     this.renderObject(body.data as Record<string, unknown>, 10);
   }
@@ -269,11 +271,10 @@ export class TelescopeExceptionsList extends WindowCommand {
     const { apis } = await this.console();
     const windowMs = this.windowMs();
     const top = intFlag(this.top, 'top');
-    const body = await this.handle((ctx) => apis.api.metricsStats(ctx), {
-      type: 'exception',
-      ...(windowMs !== undefined ? { windowMs } : {}),
-      ...(top !== undefined ? { topExceptions: top } : {}),
-    });
+    const body = await this.handle(
+      (ctx) => apis.api.metricsStats(ctx),
+      endpointFilter({ type: 'exception', windowMs, topExceptions: top }),
+    );
     if (this.json) return this.printJson(body);
     this.renderObject(body.data as Record<string, unknown>, 50);
   }

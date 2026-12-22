@@ -47,8 +47,9 @@ instead of showing an empty, reassuring "$0".
 
 Runs recorded without a timing breakdown are counted and flagged.
 
-`GET <path>/api/metrics/ai` accepts `?windowMs=` (default 24h), `?buckets=` (spend chart,
-default 24), `?top=` (rows per breakdown, default 10) and `?runs=` (runs table, default 50). It
+`GET <path>/api/metrics/ai` accepts `filter[windowMs]` (default 24h), `filter[buckets]` (spend chart,
+default 24), `filter[top]` (rows per breakdown, default 10) and `filter[runs]` (runs table, default 50).
+The legacy flat params (`?windowMs=`, …) are deprecated and removed next iteration. It
 reads one indexed slice per event (`familyHash = agent:<event>`), so other diagnostics never
 crowd agent events out of the scan; `truncated: true` means a slice hit the scan cap.
 

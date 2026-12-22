@@ -112,11 +112,11 @@ guard first.
 | `GET <path>/api/entries`              | The entry feed, newest first, cursor-paged — see [Listing entries](#listing-entries). Drops `content` for a compact `summary`. |
 | `GET <path>/api/entries/:id`          | One entry with its full `content`, or 404.                                 |
 | `GET <path>/api/trace/:traceId`       | Every entry under a trace, newest-first.                                   |
-| `GET <path>/api/stats`                | `{ count, topFamilies, topTags }`. `?limit=` caps each top-N; `?type=` scopes `topFamilies`. |
+| `GET <path>/api/stats`                | `{ count, topFamilies, topTags }`. `filter[limit]` caps each top-N; `filter[type]` scopes `topFamilies`. |
 | `GET <path>/api/retention`            | The retention posture: whether a pruner is armed, its cutoff and cadence, and which entry types record below 100%. Configuration, not live pruner state. |
 | `GET <path>/api/meta`                 | What this install can do: extension-contributed `entryTypes` and `dashboards`, plus `ai`, `profiling` and `queueManager` enabled flags. Always available. |
 | `GET <path>/api/consoles`             | The other Agora consoles this viewer may open (`{ version, current, consoles: [{ id, title, package?, icon, href }] }`). |
-| `GET <path>/api/consoles/search`      | `?q=` searched across Telescope and every console this viewer may open (`{ version, query, groups: [{ id, title, icon, hits }] }`), 5 hits per console. |
+| `GET <path>/api/consoles/search`      | `search=` searched across Telescope and every console this viewer may open (`{ version, query, groups: [{ id, title, icon, hits }] }`), 5 hits per console. |
 | `GET <path>/api/stream`               | Server-Sent Events: every newly recorded entry, already redacted and post-sampling. Present unless `stream` is disabled in `config/telescope.ts`. |
 
 Analytics, all windowed and all reading the same stored entries the tables show:
@@ -127,9 +127,9 @@ Analytics, all windowed and all reading the same stored entries the tables show:
 | `GET <path>/api/metrics/timeseries`             | The same aggregates bucketed for charting.               |
 | `GET <path>/api/metrics/traces`                 | Recent traces, most recently active first — cursor-paged both ways (`after`/`first`, `before`/`last`). |
 | `GET <path>/api/metrics/waterfall/:traceId`     | One trace laid out as a waterfall.                       |
-| `GET <path>/api/metrics/n-plus-one/:traceId`    | Repeated-query loops detected on one trace.              |
-| `GET <path>/api/metrics/pulse`                  | The [Pulse](/docs/telescope/packages/pulse) health rollup. Present unless `pulse` is disabled. |
-| `GET <path>/api/metrics/ai`                     | The [AI screen](/docs/telescope/packages/ai-metrics): spend, agent runs, unpriced calls. `?windowMs=`, `?buckets=`, `?top=`, `?runs=`. |
+| `GET <path>/api/metrics/n-plus-one/:traceId`    | Repeated-query loops detected on one trace. `filter[threshold]`. |
+| `GET <path>/api/metrics/pulse`                  | The [Pulse](/docs/telescope/packages/pulse) health rollup. `filter[windowMs]`, `filter[topN]`, `filter[cards]`. Present unless `pulse` is disabled. |
+| `GET <path>/api/metrics/ai`                     | The [AI screen](/docs/telescope/packages/ai-metrics): spend, agent runs, unpriced calls. `filter[windowMs]`, `filter[buckets]`, `filter[top]`, `filter[runs]`. |
 | `GET <path>/metrics`                            | Prometheus scrape of the `agora_ai_*` / `agora_agent_*` metrics (text format, same guard). Only when core `prometheus.enabled` is set. |
 
 Actions, each off by default and answering `403` until you turn it on:
@@ -137,7 +137,7 @@ Actions, each off by default and answering `403` until you turn it on:
 | Endpoint                                          | Returns                                                |
 | ------------------------------------------------- | ------------------------------------------------------ |
 | `POST <path>/api/requests/:id/replay`             | Re-issues a captured request against the local server — see [Request replay](/docs/telescope/packages/ui#request-replay). |
-| `POST <path>/api/exceptions/:id/diagnose`         | An AI diagnosis of one exception as Markdown, cached per family; `?force=true` spends a fresh call. Needs [`ai`](/docs/telescope/packages/ai). |
+| `POST <path>/api/exceptions/:id/diagnose`         | An AI diagnosis of one exception as Markdown, cached per family; `filter[force]=true` spends a fresh call. Needs [`ai`](/docs/telescope/packages/ai). |
 | `POST <path>/api/profiles/arm`                    | Arms a [CPU capture](/docs/telescope/packages/cpu-profiling) for the next requests. |
 | `POST <path>/api/queues/live/:queue/jobs/:id/retry` | Retries one job in the live queue console.           |
 | `POST <path>/api/queues/live/:queue/enqueue`      | Dispatches a new job from the console.                 |
@@ -158,8 +158,30 @@ Each list entry comes back as an `EntrySummary` — `id`, `type`, `familyHash`, 
 ```sh
 curl -g 'http://localhost:3333/telescope/api/entries?filter[type]=exception&first=20'
 curl 'http://localhost:3333/telescope/api/trace/abc123'
-curl 'http://localhost:3333/telescope/api/stats?type=diagnostic'
+curl -g 'http://localhost:3333/telescope/api/stats?filter[type]=diagnostic&filter[limit]=5'
 ```
+
+### Endpoint options
+
+Non-list endpoints (stats, analytics, screens, AI, N+1, Pulse, architecture, diagnose) take
+their options in the same [`@adonis-agora/filter`](/docs/filter) wire style as the list feeds:
+`filter[field]=value`. A list option (`filter[cards]`) accepts either repeated params
+(`filter[cards][]=requests&filter[cards][]=throughput`) or a comma list (`filter[cards]=requests,throughput`).
+Scalar options accept one value and the `equals`, `in` or `isAnyOf` operators; an unknown field,
+another operator, a non-numeric number or a boolean other than `true`/`false` answers `400` with
+an `error` message.
+
+```sh
+curl -g 'http://localhost:3333/telescope/api/metrics/pulse?filter[windowMs]=900000&filter[cards][]=requests&filter[cards][]=throughput'
+curl -g 'http://localhost:3333/telescope/api/metrics/ai?filter[windowMs]=3600000&filter[buckets]=12'
+curl -g 'http://localhost:3333/telescope/api/architecture?filter[window]=6h'
+curl -g -X POST 'http://localhost:3333/telescope/api/exceptions/01JX.../diagnose?filter[force]=true'
+```
+
+The old flat query params (`?type=`, `?limit=`, `?windowMs=`, `?cards=`, `?force=true`, …) are
+still accepted for 1.x compatibility, and `/api/consoles/search` still accepts `?q=`. They are
+**deprecated and will be removed in the next iteration**; new callers should use `filter[...]`
+(and `search=` for console search). The dashboard client and CLI already send the filter style.
 
 ### Listing entries
 

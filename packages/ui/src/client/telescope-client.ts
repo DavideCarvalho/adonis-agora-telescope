@@ -120,14 +120,24 @@ export function xsrfHeader(cookie?: string): Record<string, string> {
   return {};
 }
 
-/** Drop `undefined`/empty values and stringify the rest into a query record. */
-function toQuery(params: Record<string, string | number | undefined>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(params)) {
+/**
+ * Build the `@adonis-agora/filter` wire query string for an endpoint's options:
+ * `filter[field]=value`, or repeated `filter[field][]=…` for a list. Empty/undefined options
+ * are omitted. The server still accepts the legacy flat params, but the dashboard sends this.
+ */
+function filterParams(
+  params: Record<string, string | number | readonly string[] | undefined>,
+): string {
+  const builder = filterQuery();
+  for (const [field, value] of Object.entries(params)) {
     if (value === undefined || value === '') continue;
-    out[key] = String(value);
+    if (Array.isArray(value)) {
+      if (value.length > 0) builder.where(field, [...value]);
+      continue;
+    }
+    builder.where(field, String(value));
   }
-  return out;
+  return builder.toQueryString();
 }
 
 /**
@@ -206,10 +216,13 @@ export class TelescopeClient {
    */
   private async post<T>(
     path: string,
-    query: Record<string, string> = {},
+    query: Record<string, string> | string = {},
     body?: Record<string, unknown>,
   ): Promise<T> {
-    const search = new URLSearchParams(this.withTenant(query)).toString();
+    const tenant = new URLSearchParams(
+      this.withTenant(typeof query === 'string' ? {} : query),
+    ).toString();
+    const search = [typeof query === 'string' ? query : '', tenant].filter(Boolean).join('&');
     const url = `${this.base}${path}${search ? `?${search}` : ''}`;
     const response = await this.doFetch(url, {
       method: 'POST',
@@ -268,7 +281,7 @@ export class TelescopeClient {
   }
 
   stats(limit = 10, type?: string): Promise<StatsOverview> {
-    return this.data<StatsOverview>('/stats', toQuery({ limit, type }));
+    return this.data<StatsOverview>('/stats', filterParams({ limit, type }));
   }
 
   // ── metrics ──────────────────────────────────────────────────────────────
@@ -281,22 +294,25 @@ export class TelescopeClient {
   ): Promise<StatsResult> {
     return this.data<StatsResult>(
       '/metrics/stats',
-      toQuery({ type, windowMs, buckets, topExceptions }),
+      filterParams({ type, windowMs, buckets, topExceptions }),
     );
   }
 
   metricsTimeseries(windowMs?: number, buckets?: number, type?: string): Promise<TimeseriesReport> {
-    return this.data<TimeseriesReport>('/metrics/timeseries', toQuery({ windowMs, buckets, type }));
+    return this.data<TimeseriesReport>(
+      '/metrics/timeseries',
+      filterParams({ windowMs, buckets, type }),
+    );
   }
 
   /** Per-route traffic over a window, optionally narrowed to page visits or API calls. */
   screens(windowMs?: number, kind?: string, limit?: number): Promise<ScreenStats[]> {
-    return this.data<ScreenStats[]>('/metrics/screens', toQuery({ windowMs, kind, limit }));
+    return this.data<ScreenStats[]>('/metrics/screens', filterParams({ windowMs, kind, limit }));
   }
 
   /** AI spend, agent runs and unpriced calls over a window. */
   ai(windowMs?: number, buckets?: number): Promise<AiUsageSummary> {
-    return this.data<AiUsageSummary>('/metrics/ai', toQuery({ windowMs, buckets }));
+    return this.data<AiUsageSummary>('/metrics/ai', filterParams({ windowMs, buckets }));
   }
 
   /** The most recently active traces (the first page). */
@@ -326,7 +342,7 @@ export class TelescopeClient {
   nPlusOne(traceId: string, threshold?: number): Promise<NPlusOnePattern[]> {
     return this.data<NPlusOnePattern[]>(
       `/metrics/n-plus-one/${encodeURIComponent(traceId)}`,
-      toQuery({ threshold }),
+      filterParams({ threshold }),
     );
   }
 
@@ -335,10 +351,7 @@ export class TelescopeClient {
    * need (a server predating it ignores the parameter and computes them all).
    */
   pulse(windowMs?: number, topN?: number, cards?: readonly string[]): Promise<PulseSummary> {
-    return this.data<PulseSummary>(
-      '/metrics/pulse',
-      toQuery({ windowMs, topN, cards: cards && cards.length > 0 ? cards.join(',') : undefined }),
-    );
+    return this.data<PulseSummary>('/metrics/pulse', filterParams({ windowMs, topN, cards }));
   }
 
   // ── retention / extension dashboards ────────────────────────────────────
@@ -408,7 +421,7 @@ export class TelescopeClient {
     try {
       const result = await this.post<DiagnosisResult>(
         `/exceptions/${encodeURIComponent(entryId)}/diagnose`,
-        force ? { force: 'true' } : {},
+        force ? filterParams({ force: 'true' }) : '',
       );
       return { ok: true, ...result };
     } catch (err) {
@@ -583,6 +596,6 @@ export class TelescopeClient {
 
   /** The apps and what links them: calls in `window`, and grants when authkit runs there. */
   architecture(window: ArchitectureWindow = '1h'): Promise<ArchitectureView> {
-    return this.data<ArchitectureView>('/architecture', { window });
+    return this.data<ArchitectureView>('/architecture', filterParams({ window }));
   }
 }

@@ -251,7 +251,9 @@ const entries = await client.listEntries({ type: 'exception', first: 20 })
 
 `new TelescopeClient(options?)` takes `baseUrl` (defaults to the base resolved for the current
 page), `fetch` (inject your own for tests) and `size` (the default page size, `50`). Every request
-is sent same-origin, so it inherits whatever session already gates the dashboard.
+is sent same-origin, so it inherits whatever session already gates the dashboard. Endpoint options
+are sent in the [`@adonis-agora/filter`](/docs/filter) style (`filter[windowMs]`, `filter[cards][]`, …),
+matching the server's `filter[...]` options.
 
 ### Reading
 

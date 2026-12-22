@@ -61,11 +61,47 @@ describe('TelescopeClient', () => {
     expect(calls[0]).toBe('/telescope/api/entries/e1');
   });
 
-  it('fetches the pulse rollup with a window', async () => {
+  it('fetches the pulse rollup with filter[...] params', async () => {
     const { fetch, calls } = stubFetch({ data: { windowMs: 3600000, counts: {} } });
-    await client(fetch).pulse(3_600_000);
+    await client(fetch).pulse(3_600_000, 5, ['requests', 'throughput']);
     expect(calls[0]).toContain('/telescope/api/metrics/pulse?');
-    expect(calls[0]).toContain('windowMs=3600000');
+    const params = new URLSearchParams(String(calls[0]).split('?')[1]);
+    expect(params.get('filter[windowMs]')).toBe('3600000');
+    expect(params.get('filter[topN]')).toBe('5');
+    expect(params.getAll('filter[cards][]')).toEqual(['requests', 'throughput']);
+    expect(params.get('windowMs')).toBeNull();
+  });
+
+  it('sends filter[...] params for analytics, n-plus-one and architecture', async () => {
+    const { fetch, calls } = stubFetch({ data: {} });
+    const c = client(fetch);
+    await c.stats(15, 'request');
+    await c.metricsStats('request', 60_000, 4, 7);
+    await c.metricsTimeseries(120_000, 6, 'query');
+    await c.screens(300_000, 'api', 25);
+    await c.ai(86_400_000, 12);
+    await c.nPlusOne('trace-1', 5);
+    await c.architecture('24h');
+    const params = (i: number) => new URLSearchParams(String(calls[i]).split('?')[1]);
+    expect(params(0).get('filter[limit]')).toBe('15');
+    expect(params(0).get('filter[type]')).toBe('request');
+    expect(params(0).get('limit')).toBeNull();
+    expect(params(1).get('filter[type]')).toBe('request');
+    expect(params(1).get('filter[windowMs]')).toBe('60000');
+    expect(params(1).get('filter[buckets]')).toBe('4');
+    expect(params(1).get('filter[topExceptions]')).toBe('7');
+    expect(params(2).get('filter[windowMs]')).toBe('120000');
+    expect(params(2).get('filter[buckets]')).toBe('6');
+    expect(params(2).get('filter[type]')).toBe('query');
+    expect(params(3).get('filter[windowMs]')).toBe('300000');
+    expect(params(3).get('filter[kind]')).toBe('api');
+    expect(params(3).get('filter[limit]')).toBe('25');
+    expect(params(4).get('filter[windowMs]')).toBe('86400000');
+    expect(params(4).get('filter[buckets]')).toBe('12');
+    expect(calls[5]).toContain('/telescope/api/metrics/n-plus-one/trace-1?');
+    expect(params(5).get('filter[threshold]')).toBe('5');
+    expect(calls[6]).toContain('/telescope/api/architecture?');
+    expect(params(6).get('filter[window]')).toBe('24h');
   });
 
   it('fetches a trace waterfall', async () => {
@@ -128,11 +164,13 @@ describe('TelescopeClient', () => {
     expect(calls[0]).toBe('/telescope/api/exceptions/e1/diagnose');
   });
 
-  it('passes force=true through to the diagnose route', async () => {
+  it('passes force=true through to the diagnose route as filter[force]', async () => {
     const { fetch, calls } = stubFetch({ data: { markdown: 'x', cached: false } });
     await client(fetch).diagnoseException('e1', true);
     expect(calls[0]).toContain('/telescope/api/exceptions/e1/diagnose?');
-    expect(calls[0]).toContain('force=true');
+    const params = new URLSearchParams(String(calls[0]).split('?')[1]);
+    expect(params.get('filter[force]')).toBe('true');
+    expect(params.get('force')).toBeNull();
   });
 
   it('normalizes a diagnose failure to { ok: false, message } instead of throwing', async () => {

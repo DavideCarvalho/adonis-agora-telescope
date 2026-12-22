@@ -48,11 +48,19 @@ export function queryFamilyHash(sql: string, normalize = true): string {
   const cached = normalizedHashes.get(sql);
   if (cached !== undefined) return cached;
   const hash = fnv1a(normalizeSql(sql));
-  if (sql.length <= MAX_CACHED_SQL_LENGTH) {
-    // Bounded: an app that inlines literals into its SQL produces endless distinct
-    // strings, so start over rather than grow without limit.
-    if (normalizedHashes.size >= MAX_CACHED_SQL) normalizedHashes.clear();
-    normalizedHashes.set(sql, hash);
-  }
+  rememberSqlHash(sql, hash);
   return hash;
+}
+
+/** Cache a miss (kept out of {@link queryFamilyHash} so its hot hit path stays small). */
+function rememberSqlHash(sql: string, hash: string): void {
+  if (sql.length > MAX_CACHED_SQL_LENGTH) return;
+  // Bounded: an app that inlines literals into its SQL produces endless distinct
+  // strings. Evict the oldest entry instead of clearing the whole cache, so a
+  // workload just over the limit does not re-normalize every hot statement.
+  if (normalizedHashes.size >= MAX_CACHED_SQL) {
+    const oldest = normalizedHashes.keys().next().value;
+    if (oldest !== undefined) normalizedHashes.delete(oldest);
+  }
+  normalizedHashes.set(sql, hash);
 }

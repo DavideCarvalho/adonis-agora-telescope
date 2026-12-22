@@ -125,7 +125,10 @@ export class CacheWatcher implements Watcher {
         }
       }
     }
-    if (operation === 'hit') return keepByTrace(currentTraceId(), this.hitSampleRate);
+    if (operation === 'hit') {
+      // Default rate is 1: skip the trace lookup entirely when every hit is kept.
+      return this.hitSampleRate >= 1 || keepByTrace(currentTraceId(), this.hitSampleRate);
+    }
     return true;
   }
 }
@@ -139,11 +142,13 @@ export function buildCacheEntry(
   const store = typeof event.store === 'string' ? event.store : null;
   const traceId = currentTraceId();
   const content: CacheEntryContent = { operation, key, store, traceId };
+  const tags = [`cache:${operation}`];
+  if (store) tags.push(`store:${store}`);
   return {
     type: EntryType.Cache,
     familyHash: key ? `${operation}:${key}` : operation,
     content,
     traceId,
-    tags: [`cache:${operation}`, ...(store ? [`store:${store}`] : [])],
+    tags,
   };
 }
