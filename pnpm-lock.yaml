@@ -229,8 +229,8 @@ importers:
         version: 2.0.0(066150856146055ac05094c4a52fd7fa)
     devDependencies:
       '@adonis-agora/authkit-client':
-        specifier: 1.1.2
-        version: 1.1.2(7c4ba46ebfcbb5f1da4d0d3dd6e642fa)
+        specifier: 1.2.0
+        version: 1.2.0(7c4ba46ebfcbb5f1da4d0d3dd6e642fa)
       '@adonisjs/assembler':
         specifier: 8.6.2
         version: 8.6.2(typescript@7.0.2)
@@ -460,8 +460,8 @@ importers:
 
 packages:
 
-  '@adonis-agora/authkit-client@1.1.2':
-    resolution: {integrity: sha512-Tmb0bKps7gjx3KTUzXbvEgqTTwnvWbFGaYzzwqS6GNATJBQAfYBHtkHI7DEkzxzU5jHL8vkvw+TbWJ/ElJwrZQ==}
+  '@adonis-agora/authkit-client@1.2.0':
+    resolution: {integrity: sha512-Ad828KTMieRee8evHnVZM/6hxtZH1+PGrsMolbufdmWL3qfLfFMyB6CjVZd98GXE8Nx1y+7sacLHFUqryCIWBg==}
     engines: {node: '>=24'}
     peerDependencies:
       '@adonis-agora/resilience': '>=0.1.0 <2.0.0'
@@ -5224,7 +5224,7 @@ packages:
 
 snapshots:
 
-  '@adonis-agora/authkit-client@1.1.2(7c4ba46ebfcbb5f1da4d0d3dd6e642fa)':
+  '@adonis-agora/authkit-client@1.2.0(7c4ba46ebfcbb5f1da4d0d3dd6e642fa)':
     dependencies:
       '@adonis-agora/authkit-core': 1.0.2
       '@adonisjs/auth': 10.1.1(@adonisjs/assembler@8.6.2(typescript@7.0.2))(@adonisjs/core@7.7.2(@adonisjs/assembler@8.6.2(typescript@7.0.2))(supports-color@10.2.2)(youch@4.1.1))(@adonisjs/lucid@22.5.1(@adonisjs/assembler@8.6.2(typescript@7.0.2))(@adonisjs/core@7.7.2(@adonisjs/assembler@8.6.2(typescript@7.0.2))(supports-color@10.2.2)(youch@4.1.1))(better-sqlite3@13.2.0)(luxon@3.7.2)(mysql2@3.26.7(@types/node@26.6.12))(pg@8.23.1)(supports-color@10.2.2))(@adonisjs/session@8.4.0(@adonisjs/assembler@8.6.2(typescript@7.0.2))(@adonisjs/core@7.7.2(@adonisjs/assembler@8.6.2(typescript@7.0.2))(supports-color@10.2.2)(youch@4.1.1))(@adonisjs/lucid@22.5.1(@adonisjs/assembler@8.6.2(typescript@7.0.2))(@adonisjs/core@7.7.2(@adonisjs/assembler@8.6.2(typescript@7.0.2))(supports-color@10.2.2)(youch@4.1.1))(better-sqlite3@13.2.0)(luxon@3.7.2)(mysql2@3.26.7(@types/node@26.6.12))(pg@8.23.1)(supports-color@10.2.2)))
