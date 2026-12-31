@@ -316,8 +316,8 @@ importers:
         specifier: 6.9.3
         version: 6.9.3(ioredis@6.2.0(supports-color@10.2.2))(pg@8.23.1)
       cron-parser:
-        specifier: 5.12.0
-        version: 5.12.0
+        specifier: 5.12.1
+        version: 5.12.1
       hyparquet:
         specifier: 1.35.3
         version: 1.35.3
@@ -3264,8 +3264,8 @@ packages:
     resolution: {integrity: sha512-xdyeE3iQWwgRPaS3DJfVD/ZJ5doAdR6xZ8nSXxwWhfupKAUJ32kJKSYGycYl7BWNWoZUXsXKnizs/GcR2DkHyA==}
     engines: {node: '>=18'}
 
-  cron-parser@5.12.0:
-    resolution: {integrity: sha512-yDoIDkBWB+pzzd556dl91UxHK+nTZN5HU7a6IONqIP9Ai3YiOuP/FshROunHxE1ty3T4lbFY4Twewr2wANi4xQ==}
+  cron-parser@5.12.1:
+    resolution: {integrity: sha512-MH7hI3BrNqNzFvJy6czIYLVqQPkmFRDzXPf3Y0czmx8+KBaW3P0+TshOYsDixyL8eQbxmekH19cPDUCDXMeJ8w==}
     engines: {node: '>=18'}
 
   cross-spawn@7.1.2:
@@ -6015,7 +6015,7 @@ snapshots:
     dependencies:
       '@lukeed/ms': 2.0.2
       '@poppinss/utils': 7.2.0
-      cron-parser: 5.12.0
+      cron-parser: 5.12.1
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/core': 3.1.2(@opentelemetry/api@1.10.0)
@@ -8078,7 +8078,7 @@ snapshots:
     dependencies:
       luxon: 3.7.2
 
-  cron-parser@5.12.0:
+  cron-parser@5.12.1:
     dependencies:
       luxon: 3.7.2
 
