@@ -13,11 +13,12 @@ import {
 } from '../src/stores/lucid.js';
 import { rowsOf } from '../src/stores/sql_schema.js';
 
-// mysql2 >= 3.27 asks for `allowPublicKeyRetrieval` to log in without TLS; the server is a local
+// mysql2 >= 3.26 asks for `allowPublicKeyRetrieval` to log in without TLS; the server is a local
 // throwaway one.
+const mysqlEnvUrl = process.env.TELESCOPE_TEST_MYSQL_URL;
 const MYSQL_URL =
-  process.env.TELESCOPE_TEST_MYSQL_URL &&
-  `${process.env.TELESCOPE_TEST_MYSQL_URL}?allowPublicKeyRetrieval=true`;
+  mysqlEnvUrl &&
+  `${mysqlEnvUrl}${mysqlEnvUrl.includes('?') ? '&' : '?'}allowPublicKeyRetrieval=true`;
 
 /**
  * The `schema` option against real Postgres and MySQL: the tables live in a schema (a MySQL

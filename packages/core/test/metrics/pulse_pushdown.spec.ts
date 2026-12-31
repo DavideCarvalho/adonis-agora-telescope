@@ -10,11 +10,12 @@ import { type LucidDatabaseLike, LucidTelescopeStore } from '../../src/stores/lu
 import { scopedStore } from '../../src/tenancy_store.js';
 import { makeHarness, type TestHarness } from '../lucid_helpers.js';
 
-// mysql2 >= 3.27 asks for `allowPublicKeyRetrieval` to log in without TLS; the server is a local
+// mysql2 >= 3.26 asks for `allowPublicKeyRetrieval` to log in without TLS; the server is a local
 // throwaway one.
+const mysqlEnvUrl = process.env.TELESCOPE_TEST_MYSQL_URL;
 const MYSQL_URL =
-  process.env.TELESCOPE_TEST_MYSQL_URL &&
-  `${process.env.TELESCOPE_TEST_MYSQL_URL}?allowPublicKeyRetrieval=true`;
+  mysqlEnvUrl &&
+  `${mysqlEnvUrl}${mysqlEnvUrl.includes('?') ? '&' : '?'}allowPublicKeyRetrieval=true`;
 
 /**
  * Pulse answers from SQL aggregates when the store has them, and from a scan of the window
