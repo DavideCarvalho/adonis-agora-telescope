@@ -277,9 +277,7 @@ export function sharedSecretVerifier(options: {
 
 /** Where a tenant's token comes from: a literal, a function, or an object with `get()`. */
 export type TenantTokenSource =
-  | string
-  | (() => string | Promise<string>)
-  | { get(): string | Promise<string> };
+  string | (() => string | Promise<string>) | { get(): string | Promise<string> };
 
 /** Read the current token from a {@link TenantTokenSource}. */
 export async function readToken(source: TenantTokenSource): Promise<string> {

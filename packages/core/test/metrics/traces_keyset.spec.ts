@@ -10,6 +10,12 @@ import { InMemoryTelescopeStore } from '../../src/stores/memory.js';
 import { scopedStore } from '../../src/tenancy_store.js';
 import { makeHarness } from '../lucid_helpers.js';
 
+// mysql2 >= 3.27 asks for `allowPublicKeyRetrieval` to log in without TLS; the server is a local
+// throwaway one.
+const MYSQL_URL =
+  process.env.TELESCOPE_TEST_MYSQL_URL &&
+  `${process.env.TELESCOPE_TEST_MYSQL_URL}?allowPublicKeyRetrieval=true`;
+
 /**
  * The traces list pages by keyset (`pageTraceIds`): a walk of the entries newest-first instead
  * of a `GROUP BY trace_id` over the table. These tests pin its order (most recently active first,
@@ -154,7 +160,7 @@ const targets = [
   memory,
   sqlite,
   server('postgres', 'pg', process.env.TELESCOPE_TEST_PG_URL),
-  server('mysql', 'mysql2', process.env.TELESCOPE_TEST_MYSQL_URL),
+  server('mysql', 'mysql2', MYSQL_URL),
 ].filter((t): t is Target => t !== null);
 
 for (const target of targets) {

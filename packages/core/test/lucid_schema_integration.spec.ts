@@ -13,6 +13,12 @@ import {
 } from '../src/stores/lucid.js';
 import { rowsOf } from '../src/stores/sql_schema.js';
 
+// mysql2 >= 3.27 asks for `allowPublicKeyRetrieval` to log in without TLS; the server is a local
+// throwaway one.
+const MYSQL_URL =
+  process.env.TELESCOPE_TEST_MYSQL_URL &&
+  `${process.env.TELESCOPE_TEST_MYSQL_URL}?allowPublicKeyRetrieval=true`;
+
 /**
  * The `schema` option against real Postgres and MySQL: the tables live in a schema (a MySQL
  * database) other than the connection's default, and nothing lands in the default one.
@@ -22,7 +28,7 @@ import { rowsOf } from '../src/stores/sql_schema.js';
  */
 const targets = [
   { name: 'postgres', client: 'pg', url: process.env.TELESCOPE_TEST_PG_URL },
-  { name: 'mysql', client: 'mysql2', url: process.env.TELESCOPE_TEST_MYSQL_URL },
+  { name: 'mysql', client: 'mysql2', url: MYSQL_URL },
 ] as const;
 
 /** A table reference in captured SQL: `telescope_entries` / `telescope_schema_meta`, not an index name. */
