@@ -81,10 +81,7 @@ const LINK_LABEL: Record<LinkState, string> = {
 const INFRA_COLOR = 'var(--color-border)';
 
 type Selection =
-  | { kind: 'app'; id: string }
-  | { kind: 'link'; id: string }
-  | { kind: 'infra'; id: string }
-  | null;
+  { kind: 'app'; id: string } | { kind: 'link'; id: string } | { kind: 'infra'; id: string } | null;
 
 // ── nodes ───────────────────────────────────────────────────────────────────
 

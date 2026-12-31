@@ -391,9 +391,7 @@ export function QueuesAttentionPanel({ onOpenQueues }: { onOpenQueues: () => voi
  * server did not say (`null`).
  */
 export type SlowWorkView =
-  | { kind: 'rows'; rows: PulseSlowWork[] }
-  | { kind: 'off' }
-  | { kind: 'quiet'; message: string };
+  { kind: 'rows'; rows: PulseSlowWork[] } | { kind: 'off' } | { kind: 'quiet'; message: string };
 
 export function slowWorkView(
   pulse: Pick<PulseSummary, 'slowJobs' | 'slowWork'>,

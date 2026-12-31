@@ -18,12 +18,7 @@ import { deliver, type HttpDeps, type HttpRequest } from './http.js';
  */
 
 export type HeartbeatProvider =
-  | 'healthchecks'
-  | 'betterstack'
-  | 'cronitor'
-  | 'uptime-kuma'
-  | 'uptimerobot'
-  | 'url';
+  'healthchecks' | 'betterstack' | 'cronitor' | 'uptime-kuma' | 'uptimerobot' | 'url';
 
 export interface HeartbeatConfig {
   provider: HeartbeatProvider;

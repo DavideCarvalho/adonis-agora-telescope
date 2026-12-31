@@ -98,9 +98,7 @@ export interface LogExportInput {
 
 /** Discriminated mapper result. `null` when the entry has no interpretable shape. */
 export type MappedEntry =
-  | { kind: 'span'; span: SpanExportInput }
-  | { kind: 'log'; log: LogExportInput }
-  | null;
+  { kind: 'span'; span: SpanExportInput } | { kind: 'log'; log: LogExportInput } | null;
 
 const SEVERITY_NUMBER: Record<'INFO' | 'WARN' | 'ERROR', number> = {
   // Mirrors `@opentelemetry/api-logs`' `SeverityNumber` enum values exactly

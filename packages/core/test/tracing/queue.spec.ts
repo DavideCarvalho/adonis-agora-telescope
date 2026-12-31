@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Job, Locator, QueueManager, Worker } from '@boringnode/queue';
 import { KnexQueueSchemaService, knex } from '@boringnode/queue/drivers/knex_adapter';
-import Knex from 'knex';
+import Knex, { type Knex as KnexConnection } from 'knex';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { currentTraceId } from '../../src/context_accessor.js';
 import { buildWaterfall } from '../../src/metrics/waterfall.js';
@@ -40,7 +40,7 @@ class ChargeJob extends Job<{ order: number }> {
 }
 
 let dir: string;
-let db: ReturnType<typeof Knex>;
+let db: KnexConnection;
 let store: AppTaggingStore;
 let shop: RunningApp;
 let stop: () => void;

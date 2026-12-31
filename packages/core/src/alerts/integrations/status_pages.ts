@@ -73,9 +73,7 @@ export interface BetterStackStatusPageConfig extends StatusPageBase {
 }
 
 export type StatusPageConfig =
-  | AtlassianStatuspageConfig
-  | InstatusConfig
-  | BetterStackStatusPageConfig;
+  AtlassianStatuspageConfig | InstatusConfig | BetterStackStatusPageConfig;
 
 /** Resolve a mapping key against the states. `null` = no matching state. */
 export function statusForKey(

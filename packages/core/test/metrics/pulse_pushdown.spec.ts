@@ -10,6 +10,13 @@ import { type LucidDatabaseLike, LucidTelescopeStore } from '../../src/stores/lu
 import { scopedStore } from '../../src/tenancy_store.js';
 import { makeHarness, type TestHarness } from '../lucid_helpers.js';
 
+// mysql2 >= 3.26 asks for `allowPublicKeyRetrieval` to log in without TLS; the server is a local
+// throwaway one.
+const mysqlEnvUrl = process.env.TELESCOPE_TEST_MYSQL_URL;
+const MYSQL_URL =
+  mysqlEnvUrl &&
+  `${mysqlEnvUrl}${mysqlEnvUrl.includes('?') ? '&' : '?'}allowPublicKeyRetrieval=true`;
+
 /**
  * Pulse answers from SQL aggregates when the store has them, and from a scan of the window
  * otherwise. The two must give the same summary — these tests run both over one fixture, on
@@ -216,7 +223,7 @@ function server(name: string, client: 'pg' | 'mysql2', url: string | undefined):
 const targets = [
   sqlite,
   server('postgres', 'pg', process.env.TELESCOPE_TEST_PG_URL),
-  server('mysql', 'mysql2', process.env.TELESCOPE_TEST_MYSQL_URL),
+  server('mysql', 'mysql2', MYSQL_URL),
 ].filter((t): t is Target => t !== null);
 
 for (const target of targets) {

@@ -15,8 +15,7 @@ const DOCS = 'https://davidecarvalho.github.io/agora/docs/telescope/concepts/cen
 const TRANSPORT_DOCS = 'https://davidecarvalho.github.io/agora/docs/telescope/concepts/transports';
 
 type Read =
-  | { config: Record<string, unknown> | undefined; topology: ResolvedTopology }
-  | AgoraDoctorResult;
+  { config: Record<string, unknown> | undefined; topology: ResolvedTopology } | AgoraDoctorResult;
 
 /** `config/telescope.ts` and its resolved topology, or the result to report instead. */
 function read(app: ApplicationService): Read {
