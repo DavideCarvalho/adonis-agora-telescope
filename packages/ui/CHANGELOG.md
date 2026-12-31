@@ -1,5 +1,11 @@
 # @adonis-agora/telescope-ui
 
+## 3.1.2
+
+### Patch Changes
+
+- [#565](https://github.com/DavideCarvalho/adonis-agora-telescope/pull/565) [`cc70697`](https://github.com/DavideCarvalho/adonis-agora-telescope/commit/cc70697f20d3bc5e10cc947b68f783ed2b4be99c) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - Update `@base-ui/react` to 1.10.
+
 ## 3.1.1
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @adonis-agora/telescope
 
+## 1.2.2
+
+### Patch Changes
+
+- [#565](https://github.com/DavideCarvalho/adonis-agora-telescope/pull/565) [`cc70697`](https://github.com/DavideCarvalho/adonis-agora-telescope/commit/cc70697f20d3bc5e10cc947b68f783ed2b4be99c) Thanks [@DavideCarvalho](https://github.com/DavideCarvalho)! - Accept `@duckdb/node-api` 2 (from 2.0.1-r.2) as a peer. Version 1.5.6 still works.
+
 ## 1.2.1
 
 ### Patch Changes
