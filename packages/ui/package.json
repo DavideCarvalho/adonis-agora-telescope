@@ -82,8 +82,8 @@
   "devDependencies": {
     "@adonis-agora/telescope": "workspace:*",
     "@adonisjs/core": "7.7.2",
-    "@fontsource/jetbrains-mono": "6.0.1",
-    "@fontsource/sora": "6.0.1",
+    "@fontsource/jetbrains-mono": "6.0.2",
+    "@fontsource/sora": "6.0.2",
     "@tailwindcss/postcss": "4.3.5",
     "@tanstack/charts": "1.7.2",
     "@tanstack/intent": "0.5.7",
